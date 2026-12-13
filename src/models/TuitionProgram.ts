@@ -1,5 +1,6 @@
 import mongoose, { Document, Schema } from "mongoose";
 import crypto from "crypto";
+import { DEFAULT_SCHEDULE_TIMEZONE } from "../utils/timezone";
 
 export interface IProgramScheduleSlot {
   day: string;
@@ -29,6 +30,8 @@ export interface ITuitionProgram extends Document {
   requiredMaterials?: string[];
   nextSessionTopic?: string;
   schedule: IProgramScheduleSlot[];
+  /** IANA timezone the schedule's wall-clock times are in (e.g. "Asia/Kolkata"). */
+  timezone: string;
   teacherIds: mongoose.Types.ObjectId[];
   teacherSubjects?: ITeacherSubjectMapping[];
   enrolledStudentIds: mongoose.Types.ObjectId[];
@@ -95,6 +98,11 @@ const tuitionProgramSchema = new Schema<ITuitionProgram>(
         endTime: { type: String, required: true },
       },
     ],
+    timezone: {
+      type: String,
+      trim: true,
+      default: () => DEFAULT_SCHEDULE_TIMEZONE,
+    },
     teacherIds: [
       {
         type: Schema.Types.ObjectId,

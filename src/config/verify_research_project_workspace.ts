@@ -1,3 +1,4 @@
+import "./script_guard"; // refuses to run against a non-local DB
 import dotenv from "dotenv";
 dotenv.config();
 

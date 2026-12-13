@@ -1,4 +1,6 @@
 import User from "../models/User";
+import { assertPasswordPolicy, hashPassword } from "../utils/password";
+import { generateSessionToken } from "../utils/token";
 import TeacherProfile, {
   ITeacherProfile,
   TeacherType,
@@ -188,7 +190,7 @@ export const updateTeacherProfile = async (
     await TeacherProfile.findByIdAndUpdate(
       profileId,
       { $set: teacherUpdate },
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     );
   }
 
@@ -208,7 +210,7 @@ export const updateTeacherProfile = async (
     await User.findByIdAndUpdate(
       teacherProfile.userId,
       { $set: userUpdates },
-      { new: true }
+      { returnDocument: "after" }
     );
   }
 
@@ -223,9 +225,18 @@ export const updateTeacherPassword = async (
   if (!teacherProfile) {
     throw new Error("Teacher profile not found");
   }
-  await User.findByIdAndUpdate(teacherProfile.userId, {
-    $set: { password: newPassword },
-  });
-  return true;
+  // S-20: never store plain text; enforce the password policy.
+  // S-19: a password change ends the user's sessions on all devices.
+  assertPasswordPolicy(newPassword);
+  const hashed = await hashPassword(newPassword);
+  const user = await User.findByIdAndUpdate(
+    teacherProfile.userId,
+    { $set: { password: hashed }, $inc: { tokenVersion: 1 } },
+    { returnDocument: "after" }
+  );
+  if (!user) {
+    throw new Error("User not found");
+  }
+  return { token: generateSessionToken(user) };
 };
 

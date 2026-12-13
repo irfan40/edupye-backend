@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import mongoose from "mongoose";
 import ResearchNote, { IResearchNote, ResearchNoteType, HypothesisStatus } from "../models/ResearchNote";
 import ResearchProject from "../models/ResearchProject";
@@ -178,7 +179,7 @@ export const researchNoteService = {
     }
 
     if (filters?.search && filters.search.trim()) {
-      const searchRegex = new RegExp(filters.search.trim(), "i");
+      const searchRegex = new RegExp(escapeRegex(filters.search.trim()), "i");
       query.$or = [
         { title: searchRegex },
         { content: searchRegex },

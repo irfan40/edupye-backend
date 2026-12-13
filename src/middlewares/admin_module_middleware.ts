@@ -4,8 +4,6 @@ import mongoose from "mongoose";
 import User, { IUser } from "../models/User";
 import { getJwtSecret } from "../utils/token";
 
-const FALLBACK_JWT_SECRET = "curemaso-super-secret-jwt-key-2026-secure-auth";
-
 export function isSuperAdmin(role?: string): boolean {
   if (!role) return false;
   const r = role.trim().toLowerCase();
@@ -28,8 +26,8 @@ export function isStaff(role?: string): boolean {
   if (!role) return false;
   const r = role.trim().toLowerCase();
   return (
+    // "user" is the default role of every platform account and must never count as staff.
     r === "staff" ||
-    r === "user" ||
     r === "operations staff" ||
     r === "manager" ||
     r === "hr" ||
@@ -90,37 +88,36 @@ export async function verifyAuth(
 
     let decoded: any;
     try {
-      decoded = jwt.verify(token, getJwtSecret());
+      decoded = jwt.verify(token, getJwtSecret(), { algorithms: ["HS256"] });
     } catch {
-      try {
-        decoded = jwt.verify(token, FALLBACK_JWT_SECRET);
-      } catch {
-        res.status(401).json({
-          success: false,
-          message: "Invalid or expired token. Please log in again.",
-        });
-        return;
-      }
+      res.status(401).json({
+        success: false,
+        message: "Invalid or expired token. Please log in again.",
+      });
+      return;
     }
 
-    // Look up fresh user from database
-    const orClauses: any[] = [];
-    if (decoded._id && mongoose.Types.ObjectId.isValid(decoded._id)) {
-      orClauses.push({ _id: decoded._id });
+    // Admin tokens are issued only by generateToken() and always carry a numeric tokenVersion.
+    // Core user session tokens do not, and must never authenticate admin routes.
+    if (!decoded || typeof decoded.tokenVersion !== "number") {
+      res.status(401).json({
+        success: false,
+        message: "Invalid or expired token. Please log in again.",
+      });
+      return;
     }
-    if (decoded.id !== undefined && decoded.id !== null && typeof decoded.id === "number") {
-      orClauses.push({ id: decoded.id });
-    }
-    if (decoded.username) orClauses.push({ username: decoded.username });
-    if (decoded.codeUserId) orClauses.push({ userId: decoded.codeUserId });
-    else if (decoded.userId && !mongoose.Types.ObjectId.isValid(decoded.userId)) {
-      orClauses.push({ userId: decoded.userId });
-    }
-    if (decoded.email) orClauses.push({ email: decoded.email });
 
-    const user = await User.findOne(
-      orClauses.length > 0 ? { $or: orClauses } : { email: decoded.email }
-    );
+    // Look up fresh user from database, by immutable Mongo _id only
+    const userObjectId = decoded._id || decoded.userId;
+    if (!userObjectId || !mongoose.Types.ObjectId.isValid(String(userObjectId))) {
+      res.status(401).json({
+        success: false,
+        message: "Invalid or expired token. Please log in again.",
+      });
+      return;
+    }
+
+    const user = await User.findById(String(userObjectId));
 
     if (!user) {
       res.status(401).json({
@@ -147,8 +144,8 @@ export async function verifyAuth(
     }
 
     // Check tokenVersion for immediate session revocation
-    if (decoded.tokenVersion !== undefined && user.tokenVersion !== undefined) {
-      if (decoded.tokenVersion !== user.tokenVersion) {
+    {
+      if (decoded.tokenVersion !== (user.tokenVersion ?? 0)) {
         res.status(401).json({
           success: false,
           message:
@@ -159,6 +156,7 @@ export async function verifyAuth(
     }
 
     req.user = user;
+    res.locals.auditAdmin = true; // F-10: admin writes are recorded by auditAdminWrites
     next();
   } catch (err: any) {
     console.error("Error in verifyAuth middleware:", err);
@@ -172,114 +170,61 @@ export async function verifyAuth(
 /**
  * Super Admin Authorization Middleware
  */
-export async function requireSuperAdmin(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  const authHeader = req.headers.authorization;
-  const adminKey = req.headers["x-admin-key"] || req.headers["x-admin-role"];
-
-  // Controlled administrative key compatibility
-  if (
-    authHeader === "admin-token" ||
-    authHeader === "Bearer admin-token" ||
-    adminKey === "admin" ||
-    adminKey === "Super Admin"
-  ) {
-    next();
-    return;
-  }
-
-  await verifyAuth(req, res, () => {
-    const userRole = req.user?.adminRole || req.user?.role;
-    if (!req.user || !isSuperAdmin(userRole)) {
-      res.status(403).json({
-        success: false,
-        message: "Access denied: Only Super Administrators are authorized to perform this operation.",
-      });
-      return;
-    }
-    next();
-  });
+export function requireSuperAdmin(req: Request, res: Response, next: NextFunction): Promise<void> {
+  return requireAdminRole(
+    req,
+    res,
+    next,
+    (role) => isSuperAdmin(role),
+    "Access denied: Only Super Administrators are authorized to perform this operation."
+  );
 }
 
 /**
  * Admin or Super Admin Authorization Middleware
  */
-export async function requireAdminOrSuperAdmin(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  const authHeader = req.headers.authorization;
-  const adminKey = req.headers["x-admin-key"] || req.headers["x-admin-role"];
-
-  if (
-    authHeader === "admin-token" ||
-    authHeader === "Bearer admin-token" ||
-    adminKey === "admin" ||
-    adminKey === "Super Admin"
-  ) {
-    next();
-    return;
-  }
-
-  await verifyAuth(req, res, () => {
-    const userRole = req.user?.adminRole || req.user?.role;
-    if (!req.user || (!isSuperAdmin(userRole) && !isAdmin(userRole))) {
-      res.status(403).json({
-        success: false,
-        message: "Access denied: Administrator or Super Administrator privileges required.",
-      });
-      return;
-    }
-    next();
-  });
+export function requireAdminOrSuperAdmin(req: Request, res: Response, next: NextFunction): Promise<void> {
+  return requireAdminRole(
+    req,
+    res,
+    next,
+    (role) => isSuperAdmin(role) || isAdmin(role),
+    "Access denied: Administrator or Super Administrator privileges required."
+  );
 }
 
 /**
- * Preserved Admin Authentication & Authorization Middleware
+ * Any platform administrator: Super Admin, Admin or Tuition Operations Admin.
  */
-export async function requireAdminAuth(
+export function requireAdminAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+  return requireAdminRole(
+    req,
+    res,
+    next,
+    (role) => isSuperAdmin(role) || isAdmin(role) || isTuitionOperationsAdmin(role),
+    "Access denied: Administrator privileges required."
+  );
+}
+
+/**
+ * Shared admin guard: requires a verified admin JWT (see verifyAuth) and a
+ * database-backed admin role accepted by `isAllowed`. There are no static keys
+ * or header-based shortcuts.
+ */
+async function requireAdminRole(
   req: Request,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
+  isAllowed: (role?: string) => boolean,
+  deniedMessage: string
 ): Promise<void> {
-  const authHeader = req.headers.authorization;
-  const adminKey = req.headers["x-admin-key"] || req.headers["x-admin-role"];
-
-  if (
-    authHeader &&
-    authHeader.startsWith("Bearer ") &&
-    authHeader !== "Bearer admin-token"
-  ) {
-    return verifyAuth(req, res, () => {
-      const userRole = req.user?.adminRole || req.user?.role;
-      if (!req.user || (!isSuperAdmin(userRole) && !isAdmin(userRole) && !isTuitionOperationsAdmin(userRole))) {
-        res.status(403).json({
-          success: false,
-          message: "Access denied: Administrator privileges required.",
-        });
-        return;
-      }
-      next();
-    });
-  }
-
-  if (
-    authHeader === "admin-token" ||
-    authHeader === "Bearer admin-token" ||
-    adminKey === "admin" ||
-    adminKey === "Super Admin"
-  ) {
+  await verifyAuth(req, res, () => {
+    const userRole = req.user?.adminRole || req.user?.role;
+    if (!req.user || !isAllowed(userRole)) {
+      res.status(403).json({ success: false, message: deniedMessage });
+      return;
+    }
     next();
-    return;
-  }
-
-  res.status(401).json({
-    success: false,
-    message: "Unauthorized. Admin authorization required.",
   });
 }
 

@@ -1,4 +1,7 @@
+import { isValidEmail } from "../utils/email";
+import { isProductionMode } from "../config/env";
 import mongoose from "mongoose";
+import { recordAudit } from "./audit_service";
 import User, { IUser, UserRole } from "../models/User";
 import StudentProfile, { IStudentProfile } from "../models/StudentProfile";
 import TeacherProfile, { ITeacherProfile } from "../models/TeacherProfile";
@@ -6,7 +9,8 @@ import ResearcherProfile, { IResearcherProfile } from "../models/ResearcherProfi
 import TuitionProviderProfile from "../models/TuitionProviderProfile";
 import TuitionProgram from "../models/TuitionProgram";
 import Course from "../models/Course";
-import { hashPassword, verifyPassword, isLegacyPlaintext } from "../utils/password";
+import { hashPassword, verifyPassword, isLegacyPlaintext, assertPasswordPolicy } from "../utils/password";
+import { isSessionStillValid } from "../utils/session";
 import { generateSessionToken, verifySessionToken } from "../utils/token";
 
 export interface RegisterInput {
@@ -74,6 +78,7 @@ export function formatUserResponse(user: IUser) {
     allowedModules: user.allowedModules,
     department: user.department,
     status: user.status || "Active",
+    providerApprovalStatus: user.providerApprovalStatus || "none",
     avatarUrl: user.avatarUrl,
     roles,
     studentCode: user.studentCode,
@@ -229,6 +234,10 @@ export const registerUser = async (data: RegisterInput): Promise<AuthResult> => 
   if (!cleanEmail) {
     throw new Error("Email is required");
   }
+  // F-17: reject malformed addresses before creating an account.
+  if (!isValidEmail(cleanEmail)) {
+    throw new Error("Please enter a valid email address.");
+  }
 
   const existingUser = await User.findOne({ email: cleanEmail });
   if (existingUser) {
@@ -238,9 +247,7 @@ export const registerUser = async (data: RegisterInput): Promise<AuthResult> => 
   if (!data.password || typeof data.password !== "string" || data.password.trim().length === 0) {
     throw new Error("Password is required and cannot be empty.");
   }
-  if (data.password.length < 6) {
-    throw new Error("Password must be at least 6 characters long.");
-  }
+  assertPasswordPolicy(data.password);
 
   const hashedPassword = await hashPassword(data.password);
 
@@ -269,6 +276,8 @@ export const registerUser = async (data: RegisterInput): Promise<AuthResult> => 
       language: "English",
       isTuitionTeacher: isTuitionReq,
       teachingGoal: data.teachingGoal || data.goal || (isTuitionReq ? "tuition" : "institution"),
+      // D5: course providers wait for approval by the EduPye admin application before selling paid courses.
+      ...(targetRole === "provider" ? { providerApprovalStatus: "pending" } : {}),
     });
 
     // Auto-approve tuition and issue permanent code ONLY when dev auto-approve is explicitly enabled AND user requested tuition
@@ -404,6 +413,10 @@ export const registerUser = async (data: RegisterInput): Promise<AuthResult> => 
   }
 };
 
+/** S-13: lock a core account for 15 minutes after 5 consecutive failed passwords. */
+const MAX_FAILED_LOGINS = 5;
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
+
 export const loginUser = async (data: LoginInput): Promise<AuthResult> => {
   const cleanEmail = (data.email || "").trim().toLowerCase();
   if (!cleanEmail) {
@@ -423,14 +436,54 @@ export const loginUser = async (data: LoginInput): Promise<AuthResult> => {
     throw new Error("This account does not have password login enabled. Please sign in with Google or use your institutional portal.");
   }
 
+  // S-13: temporary lockout after repeated failures
+  if (user.lockoutUntil && user.lockoutUntil.getTime() > Date.now()) {
+    const err: any = new Error("Too many failed login attempts. Please try again later.");
+    err.statusCode = 429;
+    throw err;
+  }
+
   const isPasswordValid = await verifyPassword(data.password, user.password);
   if (!isPasswordValid) {
+    const attempts = (user.failedLoginAttempts || 0) + 1;
+    const locked = attempts >= MAX_FAILED_LOGINS;
+    await User.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          failedLoginAttempts: locked ? 0 : attempts,
+          lockoutUntil: locked ? new Date(Date.now() + LOGIN_LOCKOUT_MS) : null,
+        },
+      }
+    );
+    if (locked) {
+      void recordAudit({
+        action: "auth.account_locked_out",
+        actor: { userId: user._id, email: user.email, kind: "user" },
+        target: { type: "User", id: user._id },
+        details: { reason: "too_many_failed_logins", minutes: LOGIN_LOCKOUT_MS / 60000 },
+      });
+    }
     throw new Error("Invalid email or password");
+  }
+
+  // S-19: locked / inactive / suspended accounts cannot sign in
+  if (!isSessionStillValid(user as any, user.tokenVersion)) {
+    const err: any = new Error("This account is locked or inactive. Please contact EduPye support.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  if (user.failedLoginAttempts || user.lockoutUntil) {
+    user.failedLoginAttempts = 0;
+    user.lockoutUntil = null;
   }
 
   // Safe lazy upgrade: if legacy plaintext, upgrade to bcrypt hash
   if (isLegacyPlaintext(user.password)) {
     user.password = await hashPassword(data.password);
+  }
+  if (user.isModified()) {
     await user.save();
   }
 
@@ -578,38 +631,48 @@ export const loginUser = async (data: LoginInput): Promise<AuthResult> => {
   };
 };
 
-export const getCurrentUser = async (tokenOrId: string): Promise<AuthResult> => {
-  let resolvedId = tokenOrId;
-  const decoded = verifySessionToken(tokenOrId);
-  if (decoded?.userId) {
-    resolvedId = decoded.userId;
+/**
+ * Changes the signed-in user's password (S-20 policy). Ends the user's sessions on all
+ * devices (S-19) and returns a fresh token so the current device stays signed in.
+ */
+export const changeOwnPassword = async (
+  userId: string,
+  currentPassword: unknown,
+  newPassword: unknown
+): Promise<{ token: string }> => {
+  const user = await User.findById(userId);
+  if (!user) throw new Error("User not found");
+  if (typeof currentPassword !== "string" || !currentPassword) {
+    throw new Error("Current password is required.");
+  }
+  if (!user.password || !(await verifyPassword(currentPassword, user.password))) {
+    throw new Error("Current password is incorrect.");
+  }
+  assertPasswordPolicy(newPassword);
+  if (newPassword === currentPassword) {
+    throw new Error("The new password must be different from the current password.");
+  }
+  user.password = await hashPassword(newPassword as string);
+  if ((user as any).passwordHash) (user as any).passwordHash = user.password;
+  user.tokenVersion = (user.tokenVersion || 0) + 1;
+  await user.save();
+  return { token: generateSessionToken(user) };
+};
+
+export const getCurrentUser = async (token: string): Promise<AuthResult> => {
+  // Only a cryptographically valid session token identifies the caller.
+  // Raw user IDs, usernames or emails are never accepted as credentials.
+  const decoded = verifySessionToken(token);
+  if (!decoded?.userId || !mongoose.Types.ObjectId.isValid(decoded.userId)) {
+    throw new Error("Invalid or expired session");
   }
 
-  let user: IUser | null = null;
-  if (mongoose.Types.ObjectId.isValid(resolvedId)) {
-    user = await User.findById(resolvedId);
-  }
-
-  if (!user && (decoded as any)?._id && mongoose.Types.ObjectId.isValid((decoded as any)._id)) {
-    user = await User.findById((decoded as any)._id);
-  }
-
-  if (!user && (decoded as any)?.username) {
-    user = await User.findOne({ username: (decoded as any).username });
-  }
-
-  if (!user && (decoded as any)?.email) {
-    user = await User.findOne({ email: (decoded as any).email });
-  }
-
-  if (!user) {
-    user = await User.findOne({
-      $or: [{ userId: resolvedId }, { username: resolvedId }],
-    });
-  }
-
+  const user: IUser | null = await User.findById(decoded.userId);
   if (!user) {
     throw new Error("User not found");
+  }
+  if (!isSessionStillValid(user as any, decoded.tv)) {
+    throw new Error("Invalid or expired session");
   }
 
   // Synchronize roles array and activeRole
@@ -989,6 +1052,7 @@ export const activateUserRole = async (input: ActivateRoleInput): Promise<AuthRe
     role === "institution" ||
     role === "company" ||
     role === "teacher" ||
+    role === "provider" ||
     (role as string) === "tuition_provider"
   ) {
     throw new Error(
@@ -1055,7 +1119,8 @@ export async function verifyGoogleIdToken(token: string): Promise<GoogleTokenPay
   const trimmed = token.trim();
 
   // Test suite / mock support (only in non-production or for explicit test tokens)
-  if (process.env.NODE_ENV === "test" || trimmed.startsWith("test-mock-google-token:")) {
+  // Deterministic mock tokens are honoured ONLY inside the automated test environment.
+  if (process.env.NODE_ENV === "test" && trimmed.startsWith("test-mock-google-token:")) {
     const parts = trimmed.split(":");
     const testEmail = (parts[1] || "test.user@example.com").trim().toLowerCase();
     const testName = parts[2] || "Test Google User";
@@ -1088,9 +1153,12 @@ export async function verifyGoogleIdToken(token: string): Promise<GoogleTokenPay
     throw new Error("Invalid Google token issuer");
   }
 
-  // 2. Verify audience if GOOGLE_CLIENT_ID is configured on backend
+  // 2. Verify audience: the token must have been issued for THIS application.
   const configuredClientId = process.env.GOOGLE_CLIENT_ID?.trim();
-  if (configuredClientId && data.aud !== configuredClientId) {
+  if (!configuredClientId) {
+    throw new Error("Google sign-in is not configured on the server (GOOGLE_CLIENT_ID missing)");
+  }
+  if (data.aud !== configuredClientId) {
     throw new Error("Google token was not issued for this application (audience mismatch)");
   }
 
@@ -1364,7 +1432,7 @@ export const authenticateMockGoogle = async (
   input: MockGoogleAuthInput
 ): Promise<GoogleAuthResult> => {
   // Production safeguard: Strictly reject mock authentication in production or when flag is not true
-  const isProduction = process.env.NODE_ENV === "production";
+  const isProduction = isProductionMode();
   const isMockEnabled = process.env.ENABLE_MOCK_GOOGLE_AUTH === "true";
 
   if (isProduction || !isMockEnabled) {

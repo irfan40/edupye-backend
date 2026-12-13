@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { statusForError } from "../utils/http_errors";
 import * as reviewService from "../services/tuition_review_service";
 
 export const createReview = async (req: Request, res: Response): Promise<void> => {
@@ -22,6 +23,6 @@ export const getProviderReviews = async (req: Request, res: Response): Promise<v
     const reviews = await reviewService.getProviderReviews(providerId);
     res.status(200).json({ success: true, reviews });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(statusForError(error)).json({ success: false, message: error.message });
   }
 };

@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import { Request, Response } from "express";
 import mongoose from "mongoose";
 import User, { IUser } from "../models/User";
@@ -11,6 +12,7 @@ import CombinedStudyMessage, { ICombinedStudyMessage, CombinedStudyMessageType }
 import LiveClassSession from "../models/LiveClassSession";
 import SessionRecording from "../models/SessionRecording";
 import { generateSessionToken } from "../utils/token";
+import { DEFAULT_SCHEDULE_TIMEZONE, isValidTimeZone, resolveTimeZone, zonedParts, zonedTimeToUtc } from "../utils/timezone";
 
 /**
  * Enriches raw teacher user documents with instructor bio, avatar, qualifications and credentials
@@ -219,6 +221,7 @@ export async function codeLogin(req: Request, res: Response): Promise<void> {
       userType: user.userType,
       activeRole: user.activeRole,
       roles: user.roles,
+      tokenVersion: user.tokenVersion,
     });
 
     res.status(200).json({
@@ -505,6 +508,13 @@ export async function updateProgramSchedule(req: Request, res: Response): Promis
     }
 
     const { schedule } = req.body;
+    let timezone: string;
+    try {
+      timezone = resolveTimeZone(req.body.timezone ?? program.timezone);
+    } catch (tzErr: any) {
+      res.status(400).json({ success: false, message: tzErr.message });
+      return;
+    }
 
     if (!Array.isArray(schedule)) {
       res.status(400).json({
@@ -514,38 +524,15 @@ export async function updateProgramSchedule(req: Request, res: Response): Promis
       return;
     }
 
-    const VALID_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    const TIME_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/; // 24-hr HH:mm format
-
-    const validatedSlots: Array<{ day: string; startTime: string; endTime: string }> = [];
-
-    for (const slot of schedule) {
-      if (!slot || typeof slot !== "object") continue;
-      const rawDay = String(slot.day || "").trim();
-      const day = VALID_DAYS.find((d) => d.toLowerCase() === rawDay.toLowerCase());
-      const startTime = String(slot.startTime || "").trim();
-      const endTime = String(slot.endTime || "").trim();
-
-      if (!day) {
-        res.status(400).json({
-          success: false,
-          message: `Invalid day "${slot.day}". Must be one of Monday through Sunday.`,
-        });
-        return;
-      }
-
-      if (!TIME_REGEX.test(startTime) || !TIME_REGEX.test(endTime)) {
-        res.status(400).json({
-          success: false,
-          message: `Invalid time format for ${day} ("${startTime}" - "${endTime}"). Expected HH:mm (24-hour).`,
-        });
-        return;
-      }
-
-      validatedSlots.push({ day, startTime, endTime });
+    const checked = validateScheduleSlots(schedule);
+    if (checked.error !== undefined) {
+      res.status(400).json({ success: false, message: checked.error });
+      return;
     }
+    const validatedSlots = checked.slots;
 
     program.schedule = validatedSlots;
+    program.timezone = timezone;
     await program.save();
 
     // Sync linked TuitionBatch if present
@@ -577,6 +564,7 @@ export async function updateProgramSchedule(req: Request, res: Response): Promis
       success: true,
       message: "Program schedule updated successfully.",
       schedule: program.schedule,
+      timezone: program.timezone,
       program,
     });
   } catch (error: any) {
@@ -782,6 +770,47 @@ export async function postCombinedStudyMessage(req: Request, res: Response): Pro
   }
 }
 
+/** F-15: validates weekly schedule slots (day name, HH:mm times, start before end, no overlaps). */
+function validateScheduleSlots(
+  schedule: any[]
+): { slots: Array<{ day: string; startTime: string; endTime: string }>; error?: undefined } | { error: string; slots?: undefined } {
+  const VALID_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  const TIME_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/; // 24-hr HH:mm format
+
+  const validatedSlots: Array<{ day: string; startTime: string; endTime: string }> = [];
+
+  for (const slot of schedule) {
+    if (!slot || typeof slot !== "object") continue;
+    const rawDay = String(slot.day || "").trim();
+    const day = VALID_DAYS.find((d) => d.toLowerCase() === rawDay.toLowerCase());
+    const startTime = String(slot.startTime || "").trim();
+    const endTime = String(slot.endTime || "").trim();
+
+    if (!day) {
+      return { error: `Invalid day "${slot.day}". Must be one of Monday through Sunday.` };
+    }
+
+    if (!TIME_REGEX.test(startTime) || !TIME_REGEX.test(endTime)) {
+      return { error: `Invalid time format for ${day} ("${startTime}" - "${endTime}"). Expected HH:mm (24-hour).` };
+    }
+
+    // F-15: a slot must end after it starts and must not overlap (or repeat) another slot that day.
+    if (startTime >= endTime) {
+      return { error: `The ${day} slot must end after it starts (${startTime} - ${endTime}).` };
+    }
+    const clash = validatedSlots.find(
+      (s) => s.day === day && startTime < s.endTime && s.startTime < endTime
+    );
+    if (clash) {
+      return { error: `The ${day} slot ${startTime} - ${endTime} overlaps ${clash.startTime} - ${clash.endTime}.` };
+    }
+
+    validatedSlots.push({ day, startTime, endTime });
+  }
+
+  return { slots: validatedSlots };
+}
+
 /**
  * 7. POST /api/tuition/programs
  * Creates a new tuition program (available to teachers & admins)
@@ -790,28 +819,85 @@ export async function createTuitionProgram(req: Request, res: Response): Promise
   try {
     const userId = getAuthUserId(req);
     const { title, subject, grade, description, schedule, teacherIds, enrolledStudentIds, maxCapacity, startDate, endDate } = req.body;
+    let timezone: string;
+    try {
+      timezone = resolveTimeZone(req.body.timezone);
+    } catch (tzErr: any) {
+      res.status(400).json({ success: false, message: tzErr.message });
+      return;
+    }
 
-    if (!title || !subject) {
+    if (!userId) {
+      res.status(401).json({ success: false, message: "Authentication required." });
+      return;
+    }
+
+    // F-08: only teachers / tuition providers / institutions / admins may create programmes,
+    // and only admins or institutions may assign them to other teachers.
+    const u = req.user as any;
+    const tags = [u?.role, u?.userType, u?.activeRole, ...(Array.isArray(u?.roles) ? u.roles : [])]
+      .filter(Boolean)
+      .map((r: any) => String(r).toLowerCase());
+    const isAdmin = Boolean(u?.adminRole) || tags.some((t) => t === "admin" || t === "super_admin");
+    const isInstitution = tags.includes("institution");
+    const isTeacher = tags.some((t) => ["teacher", "tuition_provider", "provider"].includes(t));
+    if (!isAdmin && !isInstitution && !isTeacher) {
+      res.status(403).json({ success: false, message: "Only teachers, tuition providers or administrators can create programmes." });
+      return;
+    }
+
+    if (!title || !subject || typeof title !== "string" || typeof subject !== "string") {
       res.status(400).json({ success: false, message: "Title and subject are required." });
       return;
     }
 
-    const assignedTeachers = Array.isArray(teacherIds) && teacherIds.length > 0
-      ? teacherIds.map((id: string) => new mongoose.Types.ObjectId(id))
-      : userId
-      ? [new mongoose.Types.ObjectId(userId)]
-      : [];
+    const idList = (v: unknown): string[] | null => {
+      if (v === undefined || v === null) return [];
+      if (!Array.isArray(v)) return null;
+      return v.every((id) => mongoose.isValidObjectId(id)) ? v.map(String) : null;
+    };
+    const requestedTeachers = idList(teacherIds);
+    const requestedStudents = idList(enrolledStudentIds);
+    if (!requestedTeachers || !requestedStudents) {
+      res.status(400).json({ success: false, message: "teacherIds and enrolledStudentIds must be arrays of valid ids." });
+      return;
+    }
+
+    let assignedTeacherIds: string[];
+    if (isAdmin || isInstitution) {
+      assignedTeacherIds = requestedTeachers.length > 0 ? requestedTeachers : [userId];
+    } else {
+      if (requestedTeachers.some((id) => id !== userId)) {
+        res.status(403).json({ success: false, message: "You can only create programmes that you teach." });
+        return;
+      }
+      assignedTeacherIds = [userId];
+    }
+    const assignedTeachers = assignedTeacherIds.map((id) => new mongoose.Types.ObjectId(id));
+
+    let scheduleSlots: Array<{ day: string; startTime: string; endTime: string }> = [];
+    if (schedule !== undefined && schedule !== null) {
+      if (!Array.isArray(schedule)) {
+        res.status(400).json({ success: false, message: "Schedule must be an array of schedule slots." });
+        return;
+      }
+      const checked = validateScheduleSlots(schedule);
+      if (checked.error !== undefined) {
+        res.status(400).json({ success: false, message: checked.error });
+        return;
+      }
+      scheduleSlots = checked.slots;
+    }
 
     const program = await TuitionProgram.create({
       title: title.trim(),
       subject: subject.trim(),
       grade: grade?.trim(),
       description: description?.trim(),
-      schedule: schedule || [],
+      schedule: scheduleSlots,
+      timezone,
       teacherIds: assignedTeachers,
-      enrolledStudentIds: Array.isArray(enrolledStudentIds)
-        ? enrolledStudentIds.map((id: string) => new mongoose.Types.ObjectId(id))
-        : [],
+      enrolledStudentIds: requestedStudents.map((id) => new mongoose.Types.ObjectId(id)),
       maxCapacity: maxCapacity || 30,
       startDate: startDate ? new Date(startDate) : undefined,
       endDate: endDate ? new Date(endDate) : undefined,
@@ -946,7 +1032,7 @@ export async function requestProgramAccess(req: Request, res: Response): Promise
           },
           $set: { verificationStatus: "pending" },
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
     } else {
       const existingReq = await TuitionRequest.findOne({ studentId: user._id });
@@ -1237,21 +1323,23 @@ export async function getMySchedule(req: Request, res: Response): Promise<void> 
 
     const now = new Date();
     const sessions: any[] = [];
+    const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-    // Expand next 30 days starting from today (offset 0 to 30)
-    for (let offset = 0; offset <= 30; offset++) {
-      const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
-      const targetDayOfWeek = targetDate.getDay();
-      const yearStr = targetDate.getFullYear();
-      const monthStr = String(targetDate.getMonth() + 1).padStart(2, "0");
-      const dateStrNum = String(targetDate.getDate()).padStart(2, "0");
-      const dateIsoString = `${yearStr}-${monthStr}-${dateStrNum}`; // "YYYY-MM-DD"
+    for (const program of myPrograms) {
+      if (!program.schedule || !Array.isArray(program.schedule)) continue;
+      // Slots are wall-clock times in the programme's own timezone (SCH-006).
+      const timezone = isValidTimeZone(program.timezone) ? program.timezone : DEFAULT_SCHEDULE_TIMEZONE;
+      const today = zonedParts(now, timezone);
 
-      const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-      const dayName = dayNames[targetDayOfWeek];
-
-      for (const program of myPrograms) {
-        if (!program.schedule || !Array.isArray(program.schedule)) continue;
+      // Expand the next 30 days, counted in the programme's timezone (offset 0 to 30)
+      for (let offset = 0; offset <= 30; offset++) {
+        const day = new Date(Date.UTC(today.year, today.month - 1, today.day + offset));
+        const y = day.getUTCFullYear();
+        const m = day.getUTCMonth() + 1;
+        const d = day.getUTCDate();
+        const targetDayOfWeek = day.getUTCDay();
+        const dateIsoString = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`; // "YYYY-MM-DD"
+        const dayName = dayNames[targetDayOfWeek];
 
         for (const slot of program.schedule) {
           const slotDayKey = (slot.day || "").toLowerCase().trim();
@@ -1260,24 +1348,8 @@ export async function getMySchedule(req: Request, res: Response): Promise<void> 
 
           const startParsed = parseTimeString(slot.startTime);
           const endParsed = parseTimeString(slot.endTime);
-
-          const startDateTime = new Date(
-            targetDate.getFullYear(),
-            targetDate.getMonth(),
-            targetDate.getDate(),
-            startParsed.hours,
-            startParsed.minutes,
-            0
-          );
-
-          const endDateTime = new Date(
-            targetDate.getFullYear(),
-            targetDate.getMonth(),
-            targetDate.getDate(),
-            endParsed.hours,
-            endParsed.minutes,
-            0
-          );
+          const startDateTime = zonedTimeToUtc(y, m, d, startParsed.hours, startParsed.minutes, timezone);
+          const endDateTime = zonedTimeToUtc(y, m, d, endParsed.hours, endParsed.minutes, timezone);
 
           // 15-minute buffer before scheduled start and after scheduled end
           const joinWindowStart = new Date(startDateTime.getTime() - 15 * 60 * 1000);
@@ -1297,6 +1369,7 @@ export async function getMySchedule(req: Request, res: Response): Promise<void> 
             dayOfWeek: dayName,
             startTime: slot.startTime,
             endTime: slot.endTime,
+            timezone,
             startDateTime: startDateTime.toISOString(),
             endDateTime: endDateTime.toISOString(),
             liveRoomUrl: `/live/${encodeURIComponent(program.code)}`,
@@ -1371,8 +1444,8 @@ export async function getProgramRecordings(req: Request, res: Response): Promise
       $or: [
         { tuitionSessionId: program._id },
         { batchId: program._id },
-        { title: { $regex: program.code, $options: "i" } },
-        { title: { $regex: program.title, $options: "i" } },
+        { title: { $regex: escapeRegex(program.code), $options: "i" } },
+        { title: { $regex: escapeRegex(program.title), $options: "i" } },
       ],
       status: "ended",
     })

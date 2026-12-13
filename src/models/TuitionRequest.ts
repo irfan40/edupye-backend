@@ -101,6 +101,10 @@ export interface ITuitionRequest extends Document {
     changedAt: Date;
     note?: string;
   }>;
+  /** Set by the admin application: exact INR amount the student must pay (manual payment). */
+  paymentAmount?: number;
+  /** Set by the admin application: tuition hours purchased by that payment. */
+  paymentHours?: number;
   simulationPaymentToken?: string;
   simulationTransactionId?: string;
   enrollmentId?: mongoose.Types.ObjectId;
@@ -304,6 +308,9 @@ const tuitionRequestSchema = new Schema<ITuitionRequest>(
       type: String,
       default: "Asia/Kolkata",
     },
+    // Manual payment terms, set by the admin application before the student pays
+    paymentAmount: { type: Number, min: 0 },
+    paymentHours: { type: Number, min: 0 },
     pricingSnapshot: {
       studentHourlyRate: { type: Number, min: 0 },
       teacherHourlyPayoutRate: { type: Number, min: 0 },

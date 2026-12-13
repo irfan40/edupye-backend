@@ -28,11 +28,13 @@ export const handleTeacherAIChatController = async (
       data: result,
     });
   } catch (error) {
-    console.error("Error in Teacher AI Chat controller:", error);
+    const status = (error as any)?.statusCode;
+    if (!status) console.error("Error in Teacher AI Chat controller:", error);
     const message =
       error instanceof Error ? error.message : "Failed to process teacher AI query";
-    res.status(500).json({
+    res.status(status || 500).json({
       success: false,
+      code: (error as any)?.code,
       message,
     });
   }

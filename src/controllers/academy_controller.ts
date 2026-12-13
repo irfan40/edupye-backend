@@ -1,3 +1,5 @@
+import { escapeRegex } from "../utils/regex";
+import { statusForError } from "../utils/http_errors";
 import { Request, Response } from "express";
 import mongoose from "mongoose";
 import crypto from "crypto";
@@ -424,7 +426,7 @@ export const academyController = {
           records: records || [],
         },
         {
-          new: true,
+          returnDocument: "after",
           upsert: true,
           setDefaultsOnInsert: true,
         }
@@ -457,7 +459,7 @@ export const academyController = {
 
       if (month && month !== "all") {
         // month is YYYY-MM
-        query.date = { $regex: `^${month}` };
+        query.date = { $regex: `^${escapeRegex(month)}` };
       }
 
       const sessions = await AcademyAttendance.find(query).sort({ date: -1 });
@@ -932,7 +934,7 @@ export const academyController = {
 
       // 2. Pull all completed attendance sessions for that month
       const attendances = await AcademyAttendance.find({
-        date: { $regex: `^${month}` },
+        date: { $regex: `^${escapeRegex(month)}` },
         sessionOutcome: "Completed",
       });
 
@@ -1089,7 +1091,7 @@ export const academyController = {
           remarks,
           session,
         },
-        { new: true, upsert: true }
+        { returnDocument: "after", upsert: true }
       );
 
       res.status(200).json({ success: true, message: "Payout saved successfully", payout });
@@ -1148,7 +1150,7 @@ export const academyController = {
     try {
       const { month, category, session = "2026-27" } = req.query;
       const query: any = { session };
-      if (month && month !== "all") query.date = { $regex: `^${month}` };
+      if (month && month !== "all") query.date = { $regex: `^${escapeRegex(month)}` };
       if (category && category !== "all") query.category = category;
 
       const expenses = await AcademyExpense.find(query).sort({ date: -1, createdAt: -1 });
@@ -1201,7 +1203,7 @@ export const academyController = {
         }),
         AcademyExpense.find({
           session,
-          date: { $regex: `^${month}` },
+          date: { $regex: `^${escapeRegex(month)}` },
         }),
         AcademyTutorPayout.find({
           session,
@@ -1305,7 +1307,7 @@ export const academyController = {
 
       res.status(201).json({ success: true, message: "Notice published successfully", notice });
     } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message });
+      res.status(statusForError(err)).json({ success: false, message: err.message });
     }
   },
 
@@ -1420,7 +1422,7 @@ export const academyController = {
       if (status) updateData.status = status;
       if (notes !== undefined) updateData.notes = notes;
 
-      const enquiry = await AcademyEnquiry.findByIdAndUpdate(id, updateData, { new: true });
+      const enquiry = await AcademyEnquiry.findByIdAndUpdate(id, updateData, { returnDocument: "after" });
       if (!enquiry) {
         res.status(404).json({ success: false, message: "Enquiry not found" });
         return;
@@ -1509,7 +1511,7 @@ export const academyController = {
             settings: { allowMicrophone: true, allowCamera: true, allowScreenShare: true, allowChat: true },
             startedAt: new Date(),
           },
-          { upsert: true, new: true }
+          { upsert: true, returnDocument: "after" }
         );
       } catch (sessionErr) {
         console.warn("Could not pre-provision LiveClassSession for demo room:", sessionErr);

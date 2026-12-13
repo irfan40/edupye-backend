@@ -266,7 +266,7 @@ export async function adminAssignTrialTeachers(
           },
         ],
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     // 2. Create 30-minute TuitionSession
@@ -384,7 +384,7 @@ export async function completeTrialSession(
         },
       ],
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: "after" }
   );
 
   session.attendanceId = attendance._id as mongoose.Types.ObjectId;
@@ -613,7 +613,7 @@ export async function adminFinalizeRegularTeacher(
         },
       ],
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: "after" }
   );
 
   request.selectedTeacherId = teacherObjId;
@@ -639,6 +639,7 @@ export async function activateRegular1to1Enrollment(
     gatewayTransactionId: string;
     hoursPurchased: number;
     amountPaid: number;
+    paymentMethod?: string;
   }
 ): Promise<{ request: ITuitionRequest; enrollment: ITuitionEnrollment }> {
   const request = await TuitionRequest.findById(requestId);
@@ -694,7 +695,7 @@ export async function activateRegular1to1Enrollment(
     currency,
     gatewayTransactionId: paymentDetails.gatewayTransactionId,
     status: "paid",
-    paymentMethod: "online",
+    paymentMethod: paymentDetails.paymentMethod || "online",
   });
 
   // Create TuitionEnrollment

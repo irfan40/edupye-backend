@@ -285,7 +285,7 @@ export async function closeAssessment(req: Request, res: Response) {
     const assessment = await TuitionLiveAssessment.findByIdAndUpdate(
       assessmentId,
       { status: "closed" },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!assessment) {
       return res.status(404).json({ success: false, message: "Assessment not found" });

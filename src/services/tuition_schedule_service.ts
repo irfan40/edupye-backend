@@ -13,6 +13,7 @@ import TuitionAttendance, {
 import TuitionEnrollment from "../models/TuitionEnrollment";
 import TuitionProviderProfile from "../models/TuitionProviderProfile";
 import { createTeacherPayoutForSession } from "./tuition_payout_service";
+import { DEFAULT_SCHEDULE_TIMEZONE, isValidTimeZone, resolveTimeZone, todayInZone, zonedParts } from "../utils/timezone";
 
 export const createOffering = async (
   providerId: string,
@@ -586,6 +587,25 @@ export const recordAttendance = async (
 /**
  * Creates an ad-hoc or scheduled session for a batch or 1:1 enrollment.
  */
+/** Sessions must be scheduled for today or later, judged by the calendar day in the session's timezone. */
+function assertSchedulableDate(value: unknown, timeZone: string): Date {
+  const date = new Date(value as any);
+  if (value === undefined || value === null || value === "" || Number.isNaN(date.getTime())) {
+    throw new Error("A valid session date is required");
+  }
+  // A plain "YYYY-MM-DD" is already the calendar day the tutor picked; otherwise read the day in their zone.
+  const raw = typeof value === "string" ? value.trim() : "";
+  let day = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : "";
+  if (!day) {
+    const p = zonedParts(date, timeZone);
+    day = `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+  }
+  if (day < todayInZone(timeZone)) {
+    throw new Error("Sessions cannot be scheduled on a past date");
+  }
+  return date;
+}
+
 export const createSession = async (
   providerId: string,
   sessionData: {
@@ -600,8 +620,10 @@ export const createSession = async (
     meetingProvider?: TuitionMeetingProvider;
     meetingLink?: string;
     notes?: string;
+    timezone?: string;
   }
 ): Promise<ITuitionSession> => {
+  const timezone = resolveTimeZone(sessionData.timezone);
   let offering: any = null;
   let studentIds: mongoose.Types.ObjectId[] = [];
 
@@ -652,7 +674,7 @@ export const createSession = async (
     throw new Error("Session start time must be earlier than end time");
   }
 
-  const targetDate = new Date(sessionData.sessionDate);
+  const targetDate = assertSchedulableDate(sessionData.sessionDate, timezone);
   const dayStart = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 0, 0, 0);
   const dayEnd = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 23, 59, 59, 999);
 
@@ -685,7 +707,7 @@ export const createSession = async (
     status: "scheduled",
     meetingProvider: sessionData.meetingProvider || "edupye_smartboard",
     meetingLink: sessionData.meetingLink || `/live-classroom/tuition-${Date.now()}`,
-    timezone: "Asia/Kolkata",
+    timezone,
     notes: sessionData.notes?.trim(),
   });
 
@@ -720,7 +742,7 @@ export const rescheduleSession = async (
     throw new Error(`Cannot reschedule session with status '${session.status}'`);
   }
 
-  const targetDate = new Date(newDate);
+  const targetDate = assertSchedulableDate(newDate, isValidTimeZone(session.timezone) ? session.timezone : DEFAULT_SCHEDULE_TIMEZONE);
   const dayStart = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 0, 0, 0);
   const dayEnd = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 23, 59, 59, 999);
 

@@ -1,3 +1,4 @@
+import { isProductionMode } from "../config/env";
 import path from "path";
 import fs from "fs";
 import {
@@ -234,7 +235,7 @@ export class S3CompatibleStorageService implements IFileStorageService {
  *    - Never silently falls back to ephemeral local container storage.
  */
 export function createStorageService(): IFileStorageService {
-  const isProduction = process.env.NODE_ENV === "production";
+  const isProduction = isProductionMode();
   const provider = (process.env.STORAGE_PROVIDER || "").toLowerCase();
 
   // Cloudflare R2 configuration check

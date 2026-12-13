@@ -7,8 +7,10 @@ import {
   loginTuitionAdminController,
   loginStaffController,
   logoutController,
+  changePasswordController,
+  forgotPasswordController,
+  resetPasswordController,
   meController,
-  selectRoleController,
   switchRoleController,
   activateRoleController,
   googleAuthController,
@@ -26,11 +28,15 @@ router.post("/admin/login", loginAdminController);
 router.post("/tuition-admin/login", loginTuitionAdminController);
 router.post("/staff/login", loginStaffController);
 router.post("/logout", logoutController);
+router.post("/change-password", authenticateUser, changePasswordController);
+router.post("/forgot-password", forgotPasswordController);
+router.post("/reset-password", resetPasswordController);
 router.post("/google", googleAuthController);
 router.post("/mock-google", mockGoogleAuthController);
 router.get("/mock-accounts", getMockAccountsController);
 router.get("/me", meController);
-router.post("/select-role", selectRoleController);
+// Legacy alias: same rules as /activate-role (authenticated caller only, privileged roles need approval)
+router.post("/select-role", authenticateUser, activateRoleController);
 router.post("/switch-role", authenticateUser, switchRoleController);
 router.post("/activate-role", authenticateUser, activateRoleController);
 

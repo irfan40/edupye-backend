@@ -1,4 +1,9 @@
+import { escapeRegex } from "../utils/regex";
+import { isProductionMode } from "../config/env";
+import { recordAudit } from "../services/audit_service";
+import { PasswordResetError, requestPasswordReset, resetPasswordWithToken } from "../services/password_reset_service";
 import { Request, Response } from "express";
+import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import User, { IUser } from "../models/User";
 import {
@@ -12,7 +17,7 @@ import {
   registerUser,
   loginUser,
   getCurrentUser,
-  updateUserRole,
+  changeOwnPassword,
   switchUserRole,
   activateUserRole,
   authenticateWithGoogle,
@@ -77,9 +82,9 @@ export const loginController = async (
 
       const user = await User.findOne({
         $or: [
-          { username: { $regex: new RegExp(`^${identifier}$`, "i") } },
+          { username: { $regex: new RegExp(`^${escapeRegex(identifier)}$`, "i") } },
           { email: identifier },
-          { userId: { $regex: new RegExp(`^${identifier}$`, "i") } },
+          { userId: { $regex: new RegExp(`^${escapeRegex(identifier)}$`, "i") } },
         ],
       });
 
@@ -217,7 +222,8 @@ export const loginController = async (
     const message =
       error instanceof Error ? error.message : "Failed to login";
 
-    const statusCode = message.includes("Invalid") ? 401 : 400;
+    // Lockout is 429 and a locked/inactive account is 403; bad credentials stay 401.
+    const statusCode = (error as any)?.statusCode || (message.includes("Invalid") ? 401 : 400);
     res.status(statusCode).json({
       success: false,
       message,
@@ -247,9 +253,9 @@ export const loginSuperAdminController = async (
     const cleanIdentifier = rawIdentifier.toLowerCase();
     const user = await User.findOne({
       $or: [
-        { username: { $regex: new RegExp(`^${cleanIdentifier}$`, "i") } },
+        { username: { $regex: new RegExp(`^${escapeRegex(cleanIdentifier)}$`, "i") } },
         { email: cleanIdentifier },
-        { userId: { $regex: new RegExp(`^${cleanIdentifier}$`, "i") } },
+        { userId: { $regex: new RegExp(`^${escapeRegex(cleanIdentifier)}$`, "i") } },
       ],
     });
 
@@ -361,9 +367,9 @@ export const loginAdminController = async (
     const cleanIdentifier = rawIdentifier.toLowerCase();
     const user = await User.findOne({
       $or: [
-        { username: { $regex: new RegExp(`^${cleanIdentifier}$`, "i") } },
+        { username: { $regex: new RegExp(`^${escapeRegex(cleanIdentifier)}$`, "i") } },
         { email: cleanIdentifier },
-        { userId: { $regex: new RegExp(`^${cleanIdentifier}$`, "i") } },
+        { userId: { $regex: new RegExp(`^${escapeRegex(cleanIdentifier)}$`, "i") } },
       ],
     });
 
@@ -475,9 +481,9 @@ export const loginTuitionAdminController = async (
     const cleanIdentifier = rawIdentifier.toLowerCase();
     const user = await User.findOne({
       $or: [
-        { username: { $regex: new RegExp(`^${cleanIdentifier}$`, "i") } },
+        { username: { $regex: new RegExp(`^${escapeRegex(cleanIdentifier)}$`, "i") } },
         { email: cleanIdentifier },
-        { userId: { $regex: new RegExp(`^${cleanIdentifier}$`, "i") } },
+        { userId: { $regex: new RegExp(`^${escapeRegex(cleanIdentifier)}$`, "i") } },
       ],
     });
 
@@ -573,9 +579,9 @@ export const loginStaffController = async (
     const cleanIdentifier = rawIdentifier.toLowerCase();
     const user = await User.findOne({
       $or: [
-        { username: { $regex: new RegExp(`^${cleanIdentifier}$`, "i") } },
+        { username: { $regex: new RegExp(`^${escapeRegex(cleanIdentifier)}$`, "i") } },
         { email: cleanIdentifier },
-        { userId: { $regex: new RegExp(`^${cleanIdentifier}$`, "i") } },
+        { userId: { $regex: new RegExp(`^${escapeRegex(cleanIdentifier)}$`, "i") } },
       ],
     });
 
@@ -670,13 +676,66 @@ export const loginStaffController = async (
  * Route: POST /api/auth/logout
  */
 export const logoutController = async (
-  _req: Request,
+  req: Request,
   res: Response
 ): Promise<void> => {
+  // S-19 (owner decision): logout ends this user's sessions on ALL devices by bumping
+  // tokenVersion. Always succeeds, so a stale or missing token can still "log out".
+  try {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith("Bearer ") ? authHeader.substring(7).trim() : undefined;
+    const decoded = token ? verifySessionToken(token) : null;
+    if (decoded?.userId && mongoose.Types.ObjectId.isValid(decoded.userId)) {
+      const revoked = await User.updateOne(
+        // Only a still-current token may end sessions (an old stolen token cannot keep logging the user out)
+        {
+          _id: decoded.userId,
+          $or: [{ tokenVersion: decoded.tv ?? 0 }, ...((decoded.tv ?? 0) === 0 ? [{ tokenVersion: { $exists: false } }] : [])],
+        },
+        { $inc: { tokenVersion: 1 } }
+      );
+      if (revoked.modifiedCount > 0) {
+        void recordAudit({
+          action: "auth.logout_all_sessions",
+          actor: { userId: decoded.userId, kind: "user" },
+          target: { type: "User", id: decoded.userId },
+          req,
+        });
+      }
+    }
+  } catch (err) {
+    console.error("Logout session revoke failed:", err instanceof Error ? err.message : err);
+  }
   res.json({
     success: true,
     message: "Logged out successfully.",
   });
+};
+
+/**
+ * Change own password
+ * Route: POST /api/auth/change-password  { currentPassword, newPassword }
+ */
+export const changePasswordController = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user?._id?.toString();
+    if (!userId) {
+      res.status(401).json({ success: false, message: "Authentication required." });
+      return;
+    }
+    const { token } = await changeOwnPassword(userId, req.body?.currentPassword, req.body?.newPassword);
+    void recordAudit({ action: "auth.password_changed", target: { type: "User", id: userId }, req });
+    res.json({
+      success: true,
+      message: "Password changed. You have been signed out on other devices.",
+      token,
+    });
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Failed to change password",
+    });
+  }
 };
 
 export const meController = async (
@@ -714,52 +773,6 @@ export const meController = async (
   }
 };
 
-export const selectRoleController = async (
-  req: Request,
-  res: Response
-): Promise<void> => {
-  try {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith("Bearer ")
-      ? authHeader.substring(7).trim()
-      : undefined;
-
-    const userId = token || req.body.userId || (req.query.userId as string);
-    const email = req.body.email || (req.query.email as string);
-    const role = req.body.role;
-
-    if (!role) {
-      res.status(400).json({
-        success: false,
-        message: "Role is required",
-      });
-      return;
-    }
-
-    if (!userId && !email) {
-      res.status(401).json({
-        success: false,
-        message: "Authentication token, user ID, or email is required",
-      });
-      return;
-    }
-
-    const result = await updateUserRole({ userId, email, role });
-    res.status(200).json({
-      success: true,
-      message: "Role updated successfully",
-      data: result,
-    });
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to update role";
-    res.status(400).json({
-      success: false,
-      message,
-    });
-  }
-};
-
 export const switchRoleController = async (
   req: Request,
   res: Response
@@ -774,9 +787,6 @@ export const switchRoleController = async (
     if (!userId && token) {
       const decoded = verifySessionToken(token);
       userId = decoded?.userId;
-    }
-    if (!userId) {
-      userId = req.body.userId;
     }
 
     if (!userId) {
@@ -827,9 +837,6 @@ export const activateRoleController = async (
       const decoded = verifySessionToken(token);
       userId = decoded?.userId;
     }
-    if (!userId) {
-      userId = req.body.userId;
-    }
 
     if (!userId) {
       res.status(401).json({
@@ -849,6 +856,7 @@ export const activateRoleController = async (
     }
 
     const result = await activateUserRole({ userId, role });
+    void recordAudit({ action: "auth.role_activated", target: { type: "User", id: userId }, details: { role }, req });
     res.status(200).json({
       success: true,
       message: `Role ${role} activated and selected successfully.`,
@@ -913,7 +921,7 @@ export const mockGoogleAuthController = async (
   res: Response
 ): Promise<void> => {
   // Production safeguard: Strictly forbidden in production, requires ENABLE_MOCK_GOOGLE_AUTH="true"
-  const isProduction = process.env.NODE_ENV === "production";
+  const isProduction = isProductionMode();
   const isMockEnabled = process.env.ENABLE_MOCK_GOOGLE_AUTH === "true";
 
   if (isProduction || !isMockEnabled) {
@@ -955,7 +963,7 @@ export const getMockAccountsController = async (
   req: Request,
   res: Response
 ): Promise<void> => {
-  const isProduction = process.env.NODE_ENV === "production";
+  const isProduction = isProductionMode();
   const isMockEnabled = process.env.ENABLE_MOCK_GOOGLE_AUTH === "true";
 
   if (isProduction || !isMockEnabled) {
@@ -972,3 +980,37 @@ export const getMockAccountsController = async (
   });
 };
 
+
+// ================= PASSWORD RESET (F-03) =================
+/** POST /api/auth/forgot-password  { email } — same response whether or not the account exists. */
+export const forgotPasswordController = async (req: Request, res: Response): Promise<void> => {
+  try {
+    await requestPasswordReset(req.body?.email, req.ip);
+    res.status(200).json({
+      success: true,
+      message: "If an account exists for this e-mail, we have sent a link to reset the password. It is valid for 30 minutes.",
+    });
+  } catch (error) {
+    if (error instanceof PasswordResetError) {
+      res.status(error.statusCode).json({ success: false, message: error.message });
+      return;
+    }
+    console.error("Forgot password failed:", error instanceof Error ? error.message : error);
+    res.status(500).json({ success: false, message: "Could not process the request. Please try again later." });
+  }
+};
+
+/** POST /api/auth/reset-password  { token, newPassword } */
+export const resetPasswordController = async (req: Request, res: Response): Promise<void> => {
+  try {
+    await resetPasswordWithToken(req.body?.token, req.body?.newPassword);
+    res.status(200).json({
+      success: true,
+      message: "Your password has been reset. Please sign in with your new password.",
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Could not reset the password.";
+    const status = error instanceof PasswordResetError ? error.statusCode : /password/i.test(message) ? 400 : 500;
+    res.status(status).json({ success: false, message: status === 500 ? "Could not reset the password. Please try again later." : message });
+  }
+};

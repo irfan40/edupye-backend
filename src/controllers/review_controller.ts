@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { statusForError } from "../utils/http_errors";
 import {
   submitCourseReview,
   getCourseReviews,
@@ -35,7 +36,7 @@ export const checkReviewEligibilityController = async (
       data: eligibility,
     });
   } catch (err: any) {
-    res.status(500).json({
+    res.status(statusForError(err)).json({
       success: false,
       message: err.message || "Failed to check review eligibility",
     });
@@ -89,7 +90,7 @@ export const getCourseReviewsController = async (
       data: reviews,
     });
   } catch (err: any) {
-    res.status(500).json({
+    res.status(statusForError(err)).json({
       success: false,
       message: err.message || "Failed to load course reviews",
     });
@@ -133,7 +134,7 @@ export const getCourseCertificateController = async (
       data: certificate,
     });
   } catch (err: any) {
-    res.status(500).json({
+    res.status(statusForError(err)).json({
       success: false,
       message: err.message || "Failed to retrieve certificate",
     });
@@ -161,7 +162,7 @@ export const verifyCertificateController = async (
       data: cert,
     });
   } catch (err: any) {
-    res.status(500).json({
+    res.status(statusForError(err)).json({
       success: false,
       message: err.message || "Verification failed",
     });

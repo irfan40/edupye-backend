@@ -1,3 +1,4 @@
+import "./script_guard"; // refuses to run against a non-local DB
 /**
  * Comprehensive Automated E2E Verification Suite for Page-Aware Action Architecture
  * Tests all 18 regression scenarios specified in the product specification:

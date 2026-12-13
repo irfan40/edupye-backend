@@ -1,3 +1,4 @@
+import "../config/script_guard"; // refuses to run against a non-local DB
 import mongoose from "mongoose";
 import dotenv from "dotenv";
 import User from "../models/User";

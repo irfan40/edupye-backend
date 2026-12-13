@@ -14,7 +14,11 @@ import { authenticateTeacher } from "../middlewares/auth_middleware";
 const router = Router();
 
 // Teacher's specific groups endpoint
-router.get("/teacher/my-classes", authenticateTeacher, getTeacherClassesController);
+// Every class-section endpoint is for signed-in teachers; controllers scope each call to the
+// classes the teacher teaches (TeachingContext).
+router.use(authenticateTeacher);
+
+router.get("/teacher/my-classes", getTeacherClassesController);
 
 // General ClassSection CRUD & Membership
 router.post("/", createClassSectionController);

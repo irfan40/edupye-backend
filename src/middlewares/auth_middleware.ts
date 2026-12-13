@@ -20,6 +20,7 @@ import {
   SSOTokenPayload,
 } from "../services/sso_service";
 import { verifySessionToken } from "../utils/token";
+import { loadSessionUser } from "../utils/session";
 
 // Augment Express Request interface with authenticated student/teacher/researcher/institution data
 declare global {
@@ -44,6 +45,7 @@ declare global {
  */
 function resolveUserIdFromAuthHeader(req: Request): {
   userId?: string;
+  tokenVersion?: number;
   isInvalid?: boolean;
   isSsoLaunchToken?: boolean;
 } {
@@ -76,7 +78,7 @@ function resolveUserIdFromAuthHeader(req: Request): {
 
   const payload = verifySessionToken(rawToken);
   if (payload?.userId) {
-    return { userId: payload.userId };
+    return { userId: payload.userId, tokenVersion: typeof payload.tv === "number" ? payload.tv : 0 };
   }
 
   return { isInvalid: true };
@@ -92,7 +94,7 @@ export const authenticateStudent = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { userId, isInvalid, isSsoLaunchToken } = resolveUserIdFromAuthHeader(req);
+    const { userId, tokenVersion, isInvalid, isSsoLaunchToken } = resolveUserIdFromAuthHeader(req);
 
     if (isSsoLaunchToken) {
       res.status(401).json({
@@ -121,7 +123,7 @@ export const authenticateStudent = async (
 
     // 1. Resolve by verified User ID
     if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      user = await User.findById(userId);
+      user = await loadSessionUser(userId, tokenVersion);
       if (user) {
         if (rawProfileId && mongoose.Types.ObjectId.isValid(rawProfileId)) {
           studentProfile = await StudentProfile.findOne({
@@ -151,20 +153,15 @@ export const authenticateStudent = async (
       studentProfile = await StudentProfile.create({
         userId: user._id,
         name: resolvedName,
-        goal: "School Curriculum Mastery",
+        // S-26: structural defaults only. Board, class, school and subject are left empty
+        // for the learner to fill in (readers fall back for display), instead of
+        // storing invented "CBSE / Class 10" values.
         learningPath: "school",
         education: {
           level: "school",
-          institution: "School",
-          board: "CBSE",
-          classLevel: "Class 10",
         },
         schoolDetails: {
-          schoolName: "School",
-          board: "CBSE",
-          classLevel: "Class 10",
           studyMode: "full_syllabus",
-          selectedSubject: "Mathematics",
         },
       });
     }
@@ -199,9 +196,9 @@ export const optionalAuthenticateStudent = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { userId } = resolveUserIdFromAuthHeader(req);
+    const { userId, tokenVersion } = resolveUserIdFromAuthHeader(req);
     if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      const u = await User.findById(userId);
+      const u = await loadSessionUser(userId, tokenVersion);
       if (u) {
         req.user = u;
         const profile = await StudentProfile.findOne({ userId: u._id });
@@ -224,7 +221,7 @@ export const authenticateTeacher = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { userId, isInvalid, isSsoLaunchToken } = resolveUserIdFromAuthHeader(req);
+    const { userId, tokenVersion, isInvalid, isSsoLaunchToken } = resolveUserIdFromAuthHeader(req);
 
     if (isSsoLaunchToken) {
       res.status(401).json({
@@ -248,7 +245,7 @@ export const authenticateTeacher = async (
     let teacherProfile: ITeacherProfile | null = null;
 
     if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      user = await User.findById(userId);
+      user = await loadSessionUser(userId, tokenVersion);
       if (user) {
         teacherProfile = await TeacherProfile.findOne({ userId: user._id });
       }
@@ -306,7 +303,7 @@ export const authenticateResearcher = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { userId, isInvalid, isSsoLaunchToken } = resolveUserIdFromAuthHeader(req);
+    const { userId, tokenVersion, isInvalid, isSsoLaunchToken } = resolveUserIdFromAuthHeader(req);
 
     if (isSsoLaunchToken) {
       res.status(401).json({
@@ -334,7 +331,7 @@ export const authenticateResearcher = async (
       return;
     }
 
-    const user = await User.findById(userId);
+    const user = await loadSessionUser(userId, tokenVersion);
     if (!user) {
       res.status(401).json({
         success: false,
@@ -396,7 +393,7 @@ export const authenticateStudentOrTeacher = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { userId, isInvalid, isSsoLaunchToken } = resolveUserIdFromAuthHeader(req);
+    const { userId, tokenVersion, isInvalid, isSsoLaunchToken } = resolveUserIdFromAuthHeader(req);
 
     if (isSsoLaunchToken) {
       res.status(401).json({
@@ -424,7 +421,7 @@ export const authenticateStudentOrTeacher = async (
       return;
     }
 
-    const user = await User.findById(userId);
+    const user = await loadSessionUser(userId, tokenVersion);
     if (!user) {
       res.status(401).json({
         success: false,
@@ -475,7 +472,7 @@ export const authenticateUser = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { userId, isInvalid, isSsoLaunchToken } = resolveUserIdFromAuthHeader(req);
+    const { userId, tokenVersion, isInvalid, isSsoLaunchToken } = resolveUserIdFromAuthHeader(req);
 
     if (isSsoLaunchToken) {
       res.status(401).json({
@@ -497,7 +494,7 @@ export const authenticateUser = async (
 
     let user: IUser | null = null;
     if (mongoose.Types.ObjectId.isValid(userId)) {
-      user = await User.findById(userId);
+      user = await loadSessionUser(userId, tokenVersion);
     }
     if (!user) {
       user = await User.findOne({
@@ -661,9 +658,9 @@ export const optionalAuthenticateUser = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { userId } = resolveUserIdFromAuthHeader(req);
+    const { userId, tokenVersion } = resolveUserIdFromAuthHeader(req);
     if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      const user = await User.findById(userId);
+      const user = await loadSessionUser(userId, tokenVersion);
       if (user) {
         req.user = user;
       }
@@ -741,7 +738,7 @@ export const authenticateInstitutionMember = (allowedRoles?: InstitutionRole[]) 
                   title: "Institution Owner & Administrator",
                 },
               },
-              { upsert: true, new: true }
+              { upsert: true, returnDocument: "after" }
             );
           }
         }
@@ -776,6 +773,41 @@ export const authenticateInstitutionMember = (allowedRoles?: InstitutionRole[]) 
       }
     });
   };
+};
+
+/**
+ * D5: an organisation must be approved (status "active") by the EduPye admin application
+ * before it can invite members or create departments, programmes and assignments.
+ * Use after an authenticateInstitutionMember-based middleware (needs req.institutionId).
+ */
+export const requireActiveInstitution = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const institution = req.institutionId
+      ? await Institution.findById(req.institutionId).select("status").lean()
+      : null;
+    if (!institution) {
+      res.status(404).json({ success: false, message: "Institution not found." });
+      return;
+    }
+    if (institution.status !== "active") {
+      res.status(403).json({
+        success: false,
+        code: institution.status === "pending" ? "INSTITUTION_PENDING_APPROVAL" : "INSTITUTION_NOT_ACTIVE",
+        message:
+          institution.status === "pending"
+            ? "Your organisation is awaiting approval by EduPye. This action will be available once it is approved."
+            : "This organisation is not active.",
+      });
+      return;
+    }
+    next();
+  } catch {
+    res.status(500).json({ success: false, message: "Institution authorization error" });
+  }
 };
 
 export const requireInstitutionAdmin = authenticateInstitutionMember(["admin"]);
@@ -910,24 +942,14 @@ export const requireTuitionPlatformAdmin = async (
   res: Response,
   next: NextFunction
 ): Promise<void> => {
+  // Platform admin status comes ONLY from the database-assigned admin role.
+  // Never from headers, email patterns or self-selectable user types.
+  // Routes should prefer requireAdminAuth (admin JWT) from admin_module_middleware.
   const user = req.user;
-  const adminSecret = req.headers["x-admin-key"];
-  const validSecret = process.env.ADMIN_API_KEY || "edupye-admin-secret-2026";
-
   const isPlatformAdmin = Boolean(
-    (adminSecret && adminSecret === validSecret) ||
-    (user && (
-      user.adminRole === "Super Admin" ||
-      user.role === "Super Admin" ||
-      user.adminRole === "Tuition Operations Admin" ||
-      user.role === "Tuition Operations Admin" ||
-      user.adminRole === "Admin" ||
-      user.role === "Admin" ||
-      user.userType === "institution" ||
-      (user.activeRole as string) === "admin" ||
-      user.roles?.includes("admin" as any) ||
-      (user.email && (user.email.includes("admin") || user.email.endsWith("@edupye.admin") || user.email.startsWith("admin@")))
-    ))
+    user &&
+      (["Super Admin", "Admin", "Tuition Operations Admin"].includes(user.adminRole as string) ||
+        ["Super Admin", "Admin", "Tuition Operations Admin"].includes(user.role as string))
   );
 
   if (!isPlatformAdmin) {

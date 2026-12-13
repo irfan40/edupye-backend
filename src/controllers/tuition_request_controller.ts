@@ -135,64 +135,6 @@ export const selectPreferredTeacher = async (
   }
 };
 
-/**
- * Student: Complete payment and activate 1:1 tuition enrollment.
- */
-export const settleTuitionPayment = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const studentId = (req.user as any)?._id?.toString();
-    const { requestId, gatewayTransactionId, hoursPurchased, amountPaid, signature } = req.body;
-
-    if (!requestId || !gatewayTransactionId) {
-      res.status(400).json({
-        success: false,
-        message: "requestId and gatewayTransactionId are required",
-      });
-      return;
-    }
-
-    // Try centralized 1:1 enrollment settlement first
-    try {
-      const result = await centralizedService.activateRegular1to1Enrollment(
-        studentId,
-        requestId,
-        {
-          gatewayTransactionId,
-          hoursPurchased: hoursPurchased || 10,
-          amountPaid,
-        }
-      );
-      res.status(200).json({
-        success: true,
-        message: "Tuition payment confirmed. 1:1 Enrolment is now active.",
-        ...result,
-      });
-      return;
-    } catch (centralErr: any) {
-      // If error is about missing signature or legacy request, fall back to legacy verifier
-      if (!signature) {
-        throw centralErr;
-      }
-    }
-
-    const legacyResult = await requestService.studentVerifyAndSettleTuitionPayment(
-      studentId,
-      {
-        requestId,
-        gatewayTransactionId,
-        signature,
-      }
-    );
-
-    res.status(200).json({
-      success: true,
-      message: "Tuition payment confirmed. Enrolment is now active.",
-      ...legacyResult,
-    });
-  } catch (error: any) {
-    res.status(400).json({ success: false, message: error.message });
-  }
-};
 
 export const cancelTuitionRequest = async (req: Request, res: Response): Promise<void> => {
   try {

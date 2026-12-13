@@ -9,7 +9,12 @@ import {
   completeResearcherOnboardingController,
 } from "../controllers/researcher_controller";
 
+import { authenticateUser } from "../middlewares/auth_middleware";
+
 const router = Router();
+
+// Every researcher-profile endpoint requires a verified session; identity comes from the token only.
+router.use(authenticateUser);
 
 router.post("/", createResearcherController);
 router.get("/me", getResearcherMeController);

@@ -3,6 +3,50 @@ import Course, { ICourse, ILesson } from "../models/Course";
 import CoursePaymentPlan from "../models/CoursePaymentPlan";
 import { issueCourseCertificate } from "./certificate_service";
 import mongoose from "mongoose";
+import PaymentSubmission from "../models/PaymentSubmission";
+import { reconcileApprovedPayments } from "./manual_payment_service";
+
+export const FULL_ACCESS = 999;
+
+/** Grants access for this learner's APPROVED payments now, instead of waiting for the reconciler. */
+const syncApprovedPayments = async (learnerId: string): Promise<void> => {
+  try {
+    await reconcileApprovedPayments({ learnerId });
+  } catch (err) {
+    console.error("Lazy payment reconcile failed:", err instanceof Error ? err.message : err);
+  }
+};
+
+/**
+ * How many milestone sections of a PAID course a learner may open.
+ * - Full access: an APPROVED manual payment, a paid/waived enrolment, or a completed
+ *   historical full-payment plan.
+ * - Historical instalment plans keep the instalments already paid.
+ * - Otherwise (unpaid, pending verification, rejected): 0, only free-preview lessons.
+ * Approved payments are reconciled first so access appears as soon as the admin approves.
+ */
+export const getUnlockedInstalments = async (
+  learnerId: string,
+  course: { _id: any; price: number },
+  enrollment?: { paymentStatus?: string } | null
+): Promise<number> => {
+  if (!(course.price > 0)) return FULL_ACCESS;
+
+  await syncApprovedPayments(learnerId);
+
+  const learner = new mongoose.Types.ObjectId(learnerId);
+  const [freshEnrollment, approved, paymentPlan] = await Promise.all([
+    Enrollment.findOne({ learner, course: course._id }).select("paymentStatus").lean(),
+    PaymentSubmission.exists({ learner, course: course._id, purpose: "course", status: "APPROVED" }),
+    CoursePaymentPlan.findOne({ learner, course: course._id }).sort({ updatedAt: -1 }).lean(),
+  ]);
+  const paymentStatus = freshEnrollment?.paymentStatus ?? enrollment?.paymentStatus;
+
+  if (approved || paymentStatus === "paid" || paymentStatus === "waived") return FULL_ACCESS;
+  if (paymentPlan?.planType === "full" && paymentPlan.status === "completed") return FULL_ACCESS;
+  if (paymentPlan?.planType === "instalment") return paymentPlan.paidInstalmentsCount || 0;
+  return 0;
+};
 
 export const enrollInCourse = async (
   learnerId: string,
@@ -37,13 +81,17 @@ export const enrollInCourse = async (
     };
   }
 
-  // Architectural separation between Enrollment and Payment
-  // Course price is maintained; paymentStatus is 'free' (or 'waived') for this phase
+  // Direct enrolment is for FREE courses only. Paid courses are unlocked exclusively
+  // by an approved payment (manual bank/UPI verification), never by this endpoint.
+  if (course.price > 0) {
+    throw new Error("This is a paid course. Please complete payment to enrol.");
+  }
+
   const newEnrollment = await Enrollment.create({
     learner: learnerObjectId,
     course: courseObjectId,
     status: "active",
-    paymentStatus: course.price === 0 ? "free" : "waived",
+    paymentStatus: "free",
     enrolledAt: new Date(),
     completedLessons: [],
     progressPercentage: 0,
@@ -94,6 +142,7 @@ export const getLearnerCourseLearningState = async (
   }
 
   const isOwner = course.provider.toString() === learnerId.toString();
+  if (!isOwner && course.price > 0) await syncApprovedPayments(learnerId);
 
   const learnerObjectId = new mongoose.Types.ObjectId(learnerId);
   const enrollment = await Enrollment.findOne({
@@ -113,20 +162,9 @@ export const getLearnerCourseLearningState = async (
   }).sort({ updatedAt: -1 });
 
   // Calculate unlocked milestone level
-  let unlockedInstalments = 999;
-  if (!isOwner && course.price > 0) {
-    if (paymentPlan) {
-      if (paymentPlan.planType === "full" && paymentPlan.status === "completed") {
-        unlockedInstalments = 999;
-      } else if (paymentPlan.planType === "instalment") {
-        unlockedInstalments = paymentPlan.paidInstalmentsCount;
-      }
-    } else if (enrollment?.paymentStatus === "paid" || enrollment?.paymentStatus === "waived") {
-      unlockedInstalments = 999;
-    } else {
-      unlockedInstalments = 1;
-    }
-  }
+  const unlockedInstalments = isOwner
+    ? FULL_ACCESS
+    : await getUnlockedInstalments(learnerId, course, enrollment);
 
   // Clone course and annotate sections with progressive lock status
   const courseObj = course.toObject();
@@ -223,28 +261,11 @@ export const updateLessonProgress = async (
   const isOwner = course.provider.toString() === learnerId.toString();
   if (!isOwner && course.price > 0 && targetSection) {
     const requiredInstalment = targetSection.requiredInstalmentNumber || 1;
-    if (requiredInstalment > 1) {
-      const paymentPlan = await CoursePaymentPlan.findOne({
-        learner: learnerObjectId,
-        course: course._id,
-      }).sort({ updatedAt: -1 });
-
-      let unlockedInstalments = 999;
-      if (paymentPlan) {
-        if (paymentPlan.planType === "full" && paymentPlan.status === "completed") {
-          unlockedInstalments = 999;
-        } else if (paymentPlan.planType === "instalment") {
-          unlockedInstalments = paymentPlan.paidInstalmentsCount;
-        }
-      } else if (enrollment.paymentStatus === "paid" || enrollment.paymentStatus === "waived") {
-        unlockedInstalments = 999;
-      } else {
-        unlockedInstalments = 1;
-      }
-
+    if (!targetLesson.isPreviewFree) {
+      const unlockedInstalments = await getUnlockedInstalments(learnerId, course, enrollment);
       if (requiredInstalment > unlockedInstalments) {
         throw new Error(
-          `Forbidden: Cannot complete lesson in locked milestone section #${requiredInstalment}. Payment required.`
+          `Forbidden: Cannot complete lesson in locked section #${requiredInstalment}. Payment required.`
         );
       }
     }
@@ -325,7 +346,8 @@ export const verifyLessonAccess = async (
     return { lesson: foundLesson, courseTitle: course.title };
   }
 
-  // Check enrollment
+  // Check enrollment (a just-approved manual payment creates it here)
+  if (course.price > 0) await syncApprovedPayments(userId);
   const enrollment = await Enrollment.findOne({
     learner: new mongoose.Types.ObjectId(userId),
     course: course._id,
@@ -338,30 +360,9 @@ export const verifyLessonAccess = async (
   // Progressive content access check
   if (course.price > 0 && parentSection) {
     const requiredInstalment = parentSection.requiredInstalmentNumber || 1;
-    if (requiredInstalment > 1) {
-      const paymentPlan = await CoursePaymentPlan.findOne({
-        learner: new mongoose.Types.ObjectId(userId),
-        course: course._id,
-      }).sort({ updatedAt: -1 });
-
-      let unlockedInstalments = 999;
-      if (paymentPlan) {
-        if (paymentPlan.planType === "full" && paymentPlan.status === "completed") {
-          unlockedInstalments = 999;
-        } else if (paymentPlan.planType === "instalment") {
-          unlockedInstalments = paymentPlan.paidInstalmentsCount;
-        }
-      } else if (enrollment.paymentStatus === "paid" || enrollment.paymentStatus === "waived") {
-        unlockedInstalments = 999;
-      } else {
-        unlockedInstalments = 1;
-      }
-
-      if (requiredInstalment > unlockedInstalments) {
-        throw new Error(
-          `Forbidden: Section locked. This module requires instalment #${requiredInstalment} payment to unlock.`
-        );
-      }
+    const unlockedInstalments = await getUnlockedInstalments(userId, course, enrollment);
+    if (requiredInstalment > unlockedInstalments) {
+      throw new Error("Forbidden: This lesson is locked until your payment is verified.");
     }
   }
 

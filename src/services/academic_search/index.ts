@@ -49,10 +49,13 @@ class ResilientAcademicSearchService implements AcademicSearchProvider {
         return await fallback.searchPapers(query, filters);
       } catch (fallbackErr: any) {
         console.warn(
-          `Fallback academic provider (${fallback.name}) also failed: ${fallbackErr?.message}. Returning labeled demo fallback.`
+          `Fallback academic provider (${fallback.name}) also failed: ${fallbackErr?.message}`
         );
-        // Delegate to Crossref's curated labeled demo fallback
-        return crossrefProvider.searchPapers(query, filters);
+        // F-26: an upstream outage is a 503 for the client, not an internal error.
+        const err: any = new Error("Academic search is temporarily unavailable. Please try again shortly.");
+        err.statusCode = 503;
+        err.code = "SEARCH_UPSTREAM_UNAVAILABLE";
+        throw err;
       }
     }
   }

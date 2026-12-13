@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import mongoose from "mongoose";
 import Test, { ITest } from "../models/Test";
 import Question, { IQuestion } from "../models/Question";
@@ -10,6 +11,8 @@ import {
   GEMINI_FALLBACK_MODELS,
   classifyGeminiError,
   callGeminiWithFallback,
+  AIUnavailableError,
+  AI_NOT_CONFIGURED_MESSAGE,
 } from "../config/gemini_config";
 
 export interface GeminiGenerateResult {
@@ -1212,7 +1215,12 @@ export async function processAIChatQuery(params: AIChatParams): Promise<AIChatRe
 
     // 1. Search existing Test in MongoDB
     let testDoc = await Test.findOne({
-      title: { $regex: new RegExp(`${board}.*${year}.*${subject}|${year}.*${subject}`, "i") },
+      title: {
+        $regex: new RegExp(
+          `${escapeRegex(board)}.*${escapeRegex(year)}.*${escapeRegex(subject)}|${escapeRegex(year)}.*${escapeRegex(subject)}`,
+          "i"
+        ),
+      },
     }).populate("questions");
 
     let questionData: any = null;
@@ -1437,23 +1445,27 @@ INSTRUCTIONS:
           quotaHitMsg = geminiRes.quotaMessage;
         }
       } catch (err) {
-        console.warn("Gemini academic chat error, falling back to smart educational engine:", err);
+        console.warn("Gemini academic chat error:", classifyGeminiError(err).safeMessage);
       }
 
+      // F-12: when the provider fails, a curated note may be shown, clearly labelled as such;
+      // there is no generated stand-in for topics without one.
+      const curated = generateAcademicExplanation(message, studentBoard, studentClass);
+      if (!curated) {
+        throw quotaHit
+          ? new AIUnavailableError("The AI usage limit has been reached. Please try again later.", 429, "AI_QUOTA_EXCEEDED")
+          : new AIUnavailableError("The AI service is temporarily unavailable. Please try again later.");
+      }
       return {
-        reply: generateAcademicExplanation(message, studentBoard, studentClass),
+        reply: curated,
         intent: "CONCEPT_EXPLANATION",
         isQuotaExhausted: quotaHit,
-        quotaMessage: quotaHitMsg || (client ? undefined : "AI engine is operating in offline curriculum mode."),
+        quotaMessage:
+          quotaHitMsg || "The AI service is unavailable, so this is a saved study note rather than an AI answer.",
       };
     }
 
-    return {
-      reply: generateAcademicExplanation(message, studentBoard, studentClass),
-      intent: "CONCEPT_EXPLANATION",
-      isQuotaExhausted: false,
-      quotaMessage: "AI engine is operating in offline curriculum mode.",
-    };
+    throw new AIUnavailableError(AI_NOT_CONFIGURED_MESSAGE);
   }
 
   // === 4. CASUAL CONVERSATION ===
@@ -1620,7 +1632,7 @@ function isAcademicQuery(message: string): boolean {
 /**
  * Generates comprehensive, accurate, high-yield academic explanations for syllabus topics.
  */
-function generateAcademicExplanation(message: string, board: string, classLevel: string): string {
+function generateAcademicExplanation(message: string, board: string, classLevel: string): string | null {
   const q = message.toLowerCase();
 
   // === RESISTANCE & OHM'S LAW ===
@@ -1980,35 +1992,7 @@ $$F = G \\frac{m_1 \\cdot m_2}{r^2}$$
   - **Weight ($W = m \\cdot g$)**: Gravitational force acting on mass; vector; varies with location (SI: Newton, $\\text{N}$).`;
   }
 
-  // === DYNAMIC ACADEMIC CONCEPT SUMMARY ===
-  const cleanSubject =
-    q.includes("math") ? "Mathematics" :
-      q.includes("chem") ? "Chemistry" :
-        q.includes("bio") ? "Biology" :
-          "Science & Physics";
-
-  const cleanTopic = message
-    .replace(/\b(explain|what is|what are|define|definition of|how does|why does|tell me about|difference between|concept of)\b/gi, "")
-    .replace(/[?!.,;:]+$/, "")
-    .trim();
-
-  return `### 📖 Academic Overview: "${cleanTopic || message}"
-
-**${cleanTopic || message}** is an essential topic in **${board} ${classLevel} ${cleanSubject}**.
-
----
-
-### 🔬 Core Theoretical Principles:
-1. **Fundamental Definition**: In ${cleanSubject}, this topic examines the governing mechanisms, properties, and interactions within physical, chemical, or biological systems.
-2. **Key Relationships & Units**: When analyzing problems on this topic, identify independent and dependent variables, verify physical dimensions, and use standard SI units throughout.
-3. **Analytical Problem-Solving**:
-   - Identify given values and identify what needs to be solved.
-   - State the governing equation or definition explicitly.
-   - Solve step-by-step with clear units for full marks in board examinations.
-
----
-
-💡 **Ready to test your knowledge?**  
-Ask me *"Give me 5 practice questions on ${cleanTopic || message}"* or *"Give me 2023 ${cleanSubject} PYQ"*!`;
+  // F-12: no generic template for topics without a curated note; the caller reports AI as unavailable.
+  return null;
 }
 

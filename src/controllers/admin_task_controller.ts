@@ -1,4 +1,6 @@
 import { Request, Response } from "express";
+import mongoose from "mongoose";
+import { statusForError, clientErrorMessage } from "../utils/http_errors";
 import Task from "../models/Task";
 import TaskActivity from "../models/TaskActivity";
 import TaskComment from "../models/TaskComment";
@@ -17,6 +19,12 @@ class TaskService {
 
   async getTask(id: string | number) {
     const numericId = Number(id);
+    // F-20: an id that is neither a task number nor an ObjectId is simply "not found".
+    if (isNaN(numericId) && !mongoose.isValidObjectId(id)) {
+      const err: any = new Error(`Task with ID ${id} not found`);
+      err.status = 404;
+      throw err;
+    }
     const query = isNaN(numericId)
       ? { _id: id }
       : { $or: [{ id: numericId }, { taskNumber: numericId }] };
@@ -80,7 +88,7 @@ class TaskService {
     const updatedTask: any = await Task.findOneAndUpdate(
       { $or: [{ id: taskId }, { taskNumber: taskId }] },
       { $set: updateFields },
-      { new: true }
+      { returnDocument: "after" }
     ).lean();
 
     if (dto.priority !== undefined && dto.priority !== task.priority) {
@@ -359,7 +367,7 @@ export const adminTaskController = {
       const tasks = await taskService.getTasks();
       res.json(tasks);
     } catch (err: any) {
-      res.status(err.status || 500).json({ message: err.message });
+      res.status(statusForError(err)).json({ message: statusForError(err) >= 500 ? "Task request failed." : clientErrorMessage(err) });
     }
   },
 
@@ -368,7 +376,7 @@ export const adminTaskController = {
       const task = await taskService.getTask(req.params.id as string);
       res.json(task);
     } catch (err: any) {
-      res.status(err.status || 500).json({ message: err.message });
+      res.status(statusForError(err)).json({ message: statusForError(err) >= 500 ? "Task request failed." : clientErrorMessage(err) });
     }
   },
 
@@ -378,7 +386,7 @@ export const adminTaskController = {
       const task = await taskService.createTask(req.body, userId);
       res.status(201).json(task);
     } catch (err: any) {
-      res.status(err.status || 400).json({ message: err.message });
+      res.status(statusForError(err, 400)).json({ message: clientErrorMessage(err) });
     }
   },
 
@@ -388,7 +396,7 @@ export const adminTaskController = {
       const task = await taskService.updateTask(req.params.id as string, req.body, userId);
       res.json(task);
     } catch (err: any) {
-      res.status(err.status || 400).json({ message: err.message });
+      res.status(statusForError(err, 400)).json({ message: clientErrorMessage(err) });
     }
   },
 
@@ -397,7 +405,7 @@ export const adminTaskController = {
       const result = await taskService.deleteTask(req.params.id as string);
       res.json(result);
     } catch (err: any) {
-      res.status(err.status || 400).json({ message: err.message });
+      res.status(statusForError(err, 400)).json({ message: clientErrorMessage(err) });
     }
   },
 
@@ -406,7 +414,7 @@ export const adminTaskController = {
       const activities = await taskService.getActivities(req.params.id as string);
       res.json(activities);
     } catch (err: any) {
-      res.status(err.status || 500).json({ message: err.message });
+      res.status(statusForError(err)).json({ message: statusForError(err) >= 500 ? "Task request failed." : clientErrorMessage(err) });
     }
   },
 
@@ -415,7 +423,7 @@ export const adminTaskController = {
       const comments = await taskService.getComments(req.params.taskId as string);
       res.json(comments);
     } catch (err: any) {
-      res.status(err.status || 500).json({ message: err.message });
+      res.status(statusForError(err)).json({ message: statusForError(err) >= 500 ? "Task request failed." : clientErrorMessage(err) });
     }
   },
 
@@ -425,7 +433,7 @@ export const adminTaskController = {
       const comment = await taskService.createComment(req.params.taskId as string, req.body, userId);
       res.status(201).json(comment);
     } catch (err: any) {
-      res.status(err.status || 400).json({ message: err.message });
+      res.status(statusForError(err, 400)).json({ message: clientErrorMessage(err) });
     }
   },
 
@@ -437,7 +445,7 @@ export const adminTaskController = {
       );
       res.json(result);
     } catch (err: any) {
-      res.status(err.status || 400).json({ message: err.message });
+      res.status(statusForError(err, 400)).json({ message: clientErrorMessage(err) });
     }
   },
 
@@ -446,7 +454,7 @@ export const adminTaskController = {
       const subscribers = await taskService.getSubscribers(req.params.taskId as string);
       res.json(subscribers);
     } catch (err: any) {
-      res.status(err.status || 500).json({ message: err.message });
+      res.status(statusForError(err)).json({ message: statusForError(err) >= 500 ? "Task request failed." : clientErrorMessage(err) });
     }
   },
 
@@ -460,7 +468,7 @@ export const adminTaskController = {
       );
       res.status(201).json(subscriber);
     } catch (err: any) {
-      res.status(err.status || 400).json({ message: err.message });
+      res.status(statusForError(err, 400)).json({ message: clientErrorMessage(err) });
     }
   },
 
@@ -474,7 +482,7 @@ export const adminTaskController = {
       );
       res.json(result);
     } catch (err: any) {
-      res.status(err.status || 400).json({ message: err.message });
+      res.status(statusForError(err, 400)).json({ message: clientErrorMessage(err) });
     }
   },
 
@@ -483,7 +491,7 @@ export const adminTaskController = {
       const tags = await taskService.getTags();
       res.json(tags);
     } catch (err: any) {
-      res.status(err.status || 500).json({ message: err.message });
+      res.status(statusForError(err)).json({ message: statusForError(err) >= 500 ? "Task request failed." : clientErrorMessage(err) });
     }
   },
 
@@ -492,7 +500,7 @@ export const adminTaskController = {
       const tag = await taskService.createTag(req.body);
       res.status(201).json(tag);
     } catch (err: any) {
-      res.status(err.status || 400).json({ message: err.message });
+      res.status(statusForError(err, 400)).json({ message: clientErrorMessage(err) });
     }
   },
 
@@ -501,7 +509,7 @@ export const adminTaskController = {
       const tags = await taskService.getTaskTags(req.params.taskId as string);
       res.json(tags);
     } catch (err: any) {
-      res.status(err.status || 500).json({ message: err.message });
+      res.status(statusForError(err)).json({ message: statusForError(err) >= 500 ? "Task request failed." : clientErrorMessage(err) });
     }
   },
 
@@ -515,7 +523,7 @@ export const adminTaskController = {
       );
       res.status(201).json(result);
     } catch (err: any) {
-      res.status(err.status || 400).json({ message: err.message });
+      res.status(statusForError(err, 400)).json({ message: clientErrorMessage(err) });
     }
   },
 
@@ -529,7 +537,7 @@ export const adminTaskController = {
       );
       res.json(result);
     } catch (err: any) {
-      res.status(err.status || 400).json({ message: err.message });
+      res.status(statusForError(err, 400)).json({ message: clientErrorMessage(err) });
     }
   },
 };

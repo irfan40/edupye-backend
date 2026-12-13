@@ -24,37 +24,12 @@ export const DEFAULT_SITE_CONTENT: Record<string, any> = {
     feature4Desc: "Automated security protocols ensure student classrooms gracefully close and log out idle participants.",
   },
   featuredPrograms: {
-    programs: [
-      {
-        code: "PRG-PHY12-DEMO",
-        title: "Class 12 Physics - Mechanics & Electromagnetism",
-        subject: "Physics",
-        grade: "Class 12",
-        badge: "Popular",
-        schedule: "Mon, Wed, Fri (17:00 - 18:30)",
-      },
-      {
-        code: "PRG-CHEM12",
-        title: "Class 12 Chemistry - Organic & Inorganic Prep",
-        subject: "Chemistry",
-        grade: "Class 12",
-        badge: "Top Rated",
-        schedule: "Tue, Thu, Sat (16:30 - 18:00)",
-      },
-      {
-        code: "PRG-MATH12",
-        title: "Class 12 Mathematics - Calculus & Vectors",
-        subject: "Mathematics",
-        grade: "Class 12",
-        badge: "Comprehensive",
-        schedule: "Mon, Wed, Fri (18:30 - 20:00)",
-      },
-    ],
+    programs: [],
   },
   announcements: {
-    active: true,
+    active: false,
     badge: "Announcement",
-    message: "2026 Academic Term Tuition Mode is now active. Verify your permanent student/teacher code in your profile to access SmartBoard classrooms.",
+    message: "",
     linkText: "Learn More",
     linkUrl: "/tuition-mode",
   },
@@ -127,7 +102,7 @@ export const contentController = {
           isPublished: true,
           publishedAt: new Date(),
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
 
       res.status(200).json({
@@ -235,7 +210,7 @@ export const contentController = {
           lastUpdatedBy: userName,
           isPublished: false,
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
 
       // Also sync top-level hero & announcements
@@ -285,7 +260,7 @@ export const contentController = {
           isPublished: true,
           publishedAt: new Date(),
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
 
       // Sync live hero

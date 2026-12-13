@@ -3,7 +3,7 @@ import TeachingContext, {
   ITeachingContext,
   ContextType,
 } from "../models/TeachingContext";
-import { findOrCreateClassSection } from "./class_section_service";
+import { findOrCreateClassSection, assertTeacherCanUseClass } from "./class_section_service";
 import ClassSection from "../models/ClassSection";
 
 export interface CreateContextData {
@@ -45,6 +45,7 @@ export const createTeachingContext = async (
 
   if (data.classSectionId && mongoose.Types.ObjectId.isValid(data.classSectionId.toString())) {
     resolvedClassSectionId = new mongoose.Types.ObjectId(data.classSectionId.toString());
+    await assertTeacherCanUseClass(teacherId, resolvedClassSectionId);
     const cs = await ClassSection.findById(resolvedClassSectionId);
     if (cs) {
       resolvedClassLevel = resolvedClassLevel || cs.classLevel;
@@ -69,6 +70,7 @@ export const createTeachingContext = async (
       academicYear: resolvedAcademicYear,
       type: data.contextType === "tuition" ? "tuition" : "institution",
       organizationId: data.organizationId,
+      teacherProfileId: teacherId,
     });
     resolvedClassSectionId = cs._id as mongoose.Types.ObjectId;
   }
@@ -149,6 +151,7 @@ export const updateTeachingContext = async (
   if (data.isArchived !== undefined) context.isArchived = data.isArchived;
 
   if (data.classSectionId && mongoose.Types.ObjectId.isValid(data.classSectionId.toString())) {
+    await assertTeacherCanUseClass(teacherId, data.classSectionId);
     context.classSectionId = new mongoose.Types.ObjectId(data.classSectionId.toString());
   } else if (data.classLevel || data.section) {
     const cs = await findOrCreateClassSection({
@@ -157,6 +160,8 @@ export const updateTeachingContext = async (
       board: context.curriculumBoard,
       academicYear: context.academicYear,
       type: context.contextType === "tuition" ? "tuition" : "institution",
+      organizationId: context.organizationId,
+      teacherProfileId: teacherId,
     });
     context.classSectionId = cs._id as mongoose.Types.ObjectId;
   }

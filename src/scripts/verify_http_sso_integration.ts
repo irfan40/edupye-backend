@@ -1,3 +1,4 @@
+import "../config/script_guard"; // refuses to run against a non-local DB
 import http from "node:http";
 import { AddressInfo } from "node:net";
 import crypto from "node:crypto";

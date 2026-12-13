@@ -2,3 +2,15 @@
 node_modules/
 uploads/
 storage/
+# Rollback files written by npm run migrate:revoke-waived
+revoked-waived-enrolments-*.json
+
+# Compiled output
+dist/
+
+# Audit and design reports are kept locally, not in the repository
+docs/audit/
+docs/design/
+*.tsbuildinfo
+# Compiled copies of TypeScript scripts
+scripts/*.js

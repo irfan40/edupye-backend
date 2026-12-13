@@ -2,8 +2,8 @@ import { Router } from "express";
 import {
   authenticateUser,
   authenticateTuitionProvider,
-  requireTuitionPlatformAdmin,
 } from "../middlewares/auth_middleware";
+import { requireAdminAuth } from "../middlewares/admin_module_middleware";
 import * as marketplaceController from "../controllers/tuition_marketplace_controller";
 import * as providerController from "../controllers/tuition_provider_controller";
 import * as requestController from "../controllers/tuition_request_controller";
@@ -54,7 +54,7 @@ router.post("/requests", authenticateUser, requestController.createTuitionReques
 router.post("/requests/:requestId/trial-feedback", authenticateUser, requestController.submitTrialFeedback);
 router.post("/requests/:requestId/select-teacher", authenticateUser, requestController.selectPreferredTeacher);
 router.patch("/requests/:requestId/cancel", authenticateUser, requestController.cancelTuitionRequest);
-router.post("/payments/verify", authenticateUser, requestController.settleTuitionPayment);
+// Tuition payments use the manual bank/UPI workflow under /api/payments/manual.
 router.patch("/enrollments/:enrollmentId/cancel", authenticateUser, requestController.cancelTuitionEnrollment);
 router.get("/student/overview", authenticateUser, studentController.getStudentOverview);
 router.get("/student/enrollments", authenticateUser, studentController.getMyEnrollments);
@@ -112,26 +112,26 @@ router.post("/provider/assessments", authenticateTuitionProvider, providerContro
 // ==========================================
 // 5. ADMIN / VERIFICATION, ALLOCATIONS, PRICING, PAYOUTS & RECORDINGS
 // ==========================================
-router.get("/admin/verifications", authenticateUser, requireTuitionPlatformAdmin, providerController.adminGetVerifications);
-router.patch("/admin/providers/:profileId/verification", authenticateUser, requireTuitionPlatformAdmin, providerController.adminVerifyProvider);
-router.patch("/admin/providers/:profileId/tier", authenticateUser, requireTuitionPlatformAdmin, providerController.adminAssignTier);
-router.post("/admin/providers/:profileId/recalculate-tier", authenticateUser, requireTuitionPlatformAdmin, providerController.adminRecalculateTier);
+router.get("/admin/verifications", requireAdminAuth, providerController.adminGetVerifications);
+router.patch("/admin/providers/:profileId/verification", requireAdminAuth, providerController.adminVerifyProvider);
+router.patch("/admin/providers/:profileId/tier", requireAdminAuth, providerController.adminAssignTier);
+router.post("/admin/providers/:profileId/recalculate-tier", requireAdminAuth, providerController.adminRecalculateTier);
 
 // Centralized Tuition Admin Controls
-router.get("/admin/requests", authenticateUser, requireTuitionPlatformAdmin, adminController.getAdminTuitionRequests);
-router.post("/admin/requests/:requestId/assign-trials", authenticateUser, requireTuitionPlatformAdmin, adminController.adminAssignTrials);
-router.post("/admin/requests/:requestId/finalize-teacher", authenticateUser, requireTuitionPlatformAdmin, adminController.adminFinalizeTeacher);
-router.post("/admin/requests/:requestId/approve-program-access", authenticateUser, requireTuitionPlatformAdmin, programController.approveProgramAccess);
-router.get("/admin/pricing", authenticateUser, requireTuitionPlatformAdmin, adminController.getPricingRules);
-router.post("/admin/pricing", authenticateUser, requireTuitionPlatformAdmin, adminController.createPricingRule);
-router.put("/admin/pricing/:pricingId", authenticateUser, requireTuitionPlatformAdmin, adminController.updatePricingRule);
-router.get("/admin/payouts", authenticateUser, requireTuitionPlatformAdmin, adminController.getPayouts);
-router.post("/admin/payouts/:payoutId/approve", authenticateUser, requireTuitionPlatformAdmin, adminController.approvePayout);
-router.post("/admin/payouts/:payoutId/disburse", authenticateUser, requireTuitionPlatformAdmin, adminController.disbursePayout);
-router.get("/admin/recordings", authenticateUser, requireTuitionPlatformAdmin, adminController.getRecordingsVault);
-router.get("/admin/recordings/:recordingId", authenticateUser, requireTuitionPlatformAdmin, adminController.getRecordingDetails);
-router.get("/admin/sessions/:sessionId/chat-audit", authenticateUser, requireTuitionPlatformAdmin, adminController.getSessionChatLogs);
-router.post("/admin/retention/purge", authenticateUser, requireTuitionPlatformAdmin, adminController.runRetentionPurge);
+router.get("/admin/requests", requireAdminAuth, adminController.getAdminTuitionRequests);
+router.post("/admin/requests/:requestId/assign-trials", requireAdminAuth, adminController.adminAssignTrials);
+router.post("/admin/requests/:requestId/finalize-teacher", requireAdminAuth, adminController.adminFinalizeTeacher);
+router.post("/admin/requests/:requestId/approve-program-access", requireAdminAuth, programController.approveProgramAccess);
+router.get("/admin/pricing", requireAdminAuth, adminController.getPricingRules);
+router.post("/admin/pricing", requireAdminAuth, adminController.createPricingRule);
+router.put("/admin/pricing/:pricingId", requireAdminAuth, adminController.updatePricingRule);
+router.get("/admin/payouts", requireAdminAuth, adminController.getPayouts);
+router.post("/admin/payouts/:payoutId/approve", requireAdminAuth, adminController.approvePayout);
+router.post("/admin/payouts/:payoutId/disburse", requireAdminAuth, adminController.disbursePayout);
+router.get("/admin/recordings", requireAdminAuth, adminController.getRecordingsVault);
+router.get("/admin/recordings/:recordingId", requireAdminAuth, adminController.getRecordingDetails);
+router.get("/admin/sessions/:sessionId/chat-audit", requireAdminAuth, adminController.getSessionChatLogs);
+router.post("/admin/retention/purge", requireAdminAuth, adminController.runRetentionPurge);
 
 // ==========================================
 // 6. TUITION PROGRAMS & ROSTERS

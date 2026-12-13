@@ -83,16 +83,18 @@ async function runProductionLoginJwtTests() {
     delete process.env.AUTH_SECRET;
 
     const devSecret = getJwtSecret();
-    assert.strictEqual(
+    assert(devSecret.length >= 64, "Development mode must generate a strong per-process secret");
+    assert.notStrictEqual(
       devSecret,
       "edupye_core_jwt_secret_key_2026_default_dev",
-      "Development mode must provide default dev secret for convenience"
+      "Development mode must not fall back to a hard-coded, publicly known secret"
     );
+    assert.strictEqual(getJwtSecret(), devSecret, "The generated dev secret must be stable within a process");
 
     const devToken = generateSessionToken(testUser);
     const devVerified = verifySessionToken(devToken);
     assert(devVerified !== null && devVerified.userId === testUser._id);
-    console.log("  PASS: Development environment safely falls back to local dev secret.");
+    console.log("  PASS: Development environment uses a random per-process secret.");
 
     // -------------------------------------------------------------------------
     // TEST 4: Password verification integrity (no weakening)
@@ -126,16 +128,15 @@ async function runProductionLoginJwtTests() {
     // -------------------------------------------------------------------------
     // TEST 5: Legacy ObjectId migration fallback in verifySessionToken
     // -------------------------------------------------------------------------
-    console.log("\n[Test 5] Legacy ObjectId migration fallback in verifySessionToken");
+    console.log("\n[Test 5] Unsigned identifiers are never accepted as sessions");
+    // A bare user id is public information; accepting it as a session token would bypass authentication.
     const rawObjectId = "507f1f77bcf86cd799439011";
-    const legacyResolved = verifySessionToken(rawObjectId);
-    assert(legacyResolved !== null, "Legacy 24-char ObjectId must resolve for backwards compatibility");
-    assert.strictEqual(legacyResolved.userId, rawObjectId);
+    assert.strictEqual(verifySessionToken(rawObjectId), null, "A raw ObjectId must not be accepted as a session token");
 
     // Invalid non-hex or wrong length string must be rejected
     assert.strictEqual(verifySessionToken("invalid-token-string"), null, "Random string must be rejected");
     assert.strictEqual(verifySessionToken(""), null, "Empty token must be rejected");
-    console.log("  PASS: Migration fallback properly resolves legacy ObjectIds and rejects arbitrary strings.");
+    console.log("  PASS: Only signed JWTs are accepted; raw ids and arbitrary strings are rejected.");
 
     console.log("\n=============================================================");
     console.log("ALL PRODUCTION LOGIN & JWT VERIFICATION TESTS PASSED!");

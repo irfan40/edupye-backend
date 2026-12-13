@@ -62,6 +62,8 @@ export interface IUser extends Document {
   isTuitionTeacher?: boolean;
   teachingGoal?: string;
   tuitionApprovalStatus?: "none" | "pending" | "approved" | "rejected" | "revoked" | "suspended";
+  /** Set by the admin application. "approved" is required to publish PAID courses. */
+  providerApprovalStatus?: "none" | "pending" | "approved" | "rejected";
   issuePermanentTuitionCode(): string;
   language?: string;
   status?: string;
@@ -171,6 +173,13 @@ const userSchema = new Schema<IUser>(
     teachingGoal: {
       type: String,
       trim: true,
+    },
+
+    providerApprovalStatus: {
+      type: String,
+      enum: ["none", "pending", "approved", "rejected"],
+      default: "none",
+      index: true,
     },
 
     tuitionApprovalStatus: {

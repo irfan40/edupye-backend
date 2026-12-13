@@ -565,12 +565,13 @@ const tuitionProviderProfileSchema = new Schema<ITuitionProviderProfile>(
   }
 );
 
-tuitionProviderProfileSchema.index({
-  verificationStatus: 1,
-  isActive: 1,
-  subjects: 1,
-  classesTaught: 1,
-});
+// MongoDB cannot index two array fields in one compound index ("cannot index parallel arrays"),
+// so subjects and classesTaught get one index each. Existing databases must drop the old
+// combined index: npm run migrate:fix-tuition-index (see that script).
+export const LEGACY_PARALLEL_ARRAY_INDEX = "verificationStatus_1_isActive_1_subjects_1_classesTaught_1";
+
+tuitionProviderProfileSchema.index({ verificationStatus: 1, isActive: 1, subjects: 1 });
+tuitionProviderProfileSchema.index({ verificationStatus: 1, isActive: 1, classesTaught: 1 });
 
 tuitionProviderProfileSchema.index({
   verificationStatus: 1,

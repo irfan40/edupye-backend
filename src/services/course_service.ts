@@ -1,7 +1,9 @@
+import { escapeRegex } from "../utils/regex";
 import Course, { ICourse, ICourseSection, ILesson, CourseStatus, CourseLevel } from "../models/Course";
 import Enrollment from "../models/Enrollment";
 import mongoose from "mongoose";
 import { validateVideoUrl } from "../utils/youtube_utils";
+import User from "../models/User";
 
 const generateSlug = (title: string): string => {
   const baseSlug = title
@@ -11,6 +13,26 @@ const generateSlug = (title: string): string => {
     .replace(/^-+|-+$/g, "");
   const randomSuffix = Math.random().toString(36).substring(2, 7);
   return `${baseSlug || "course"}-${randomSuffix}`;
+};
+
+export const PAID_COURSE_APPROVAL_MESSAGE =
+  "Forbidden: Your account must be approved by EduPye before you can publish paid courses. Your request has been sent for review; you can still publish free courses.";
+
+/**
+ * D5: only providers approved by the EduPye admin application may sell (publish) paid
+ * courses. A first blocked attempt marks the account "pending" so the admin app sees it.
+ */
+const assertCanPublishPaidCourse = async (providerId: string): Promise<void> => {
+  const user = await User.findById(providerId).select("providerApprovalStatus").lean();
+  const status = user?.providerApprovalStatus || "none";
+  if (status === "approved") return;
+  if (status === "none") {
+    await User.updateOne(
+      { _id: providerId, providerApprovalStatus: { $in: [null, "none"] } },
+      { $set: { providerApprovalStatus: "pending" } }
+    );
+  }
+  throw new Error(PAID_COURSE_APPROVAL_MESSAGE);
 };
 
 export interface CreateCourseInput {
@@ -51,6 +73,9 @@ export interface CourseFilterQuery {
   minPrice?: number;
   maxPrice?: number;
   sort?: "newest" | "popular" | "price_asc" | "price_desc";
+  /** F-23: 1-based page; when page/limit are omitted the list is returned whole (capped at 500). */
+  page?: number;
+  limit?: number;
 }
 
 export const createCourse = async (
@@ -78,7 +103,7 @@ export const createCourse = async (
     level: input.level || "All Levels",
     language: input.language?.trim() || "English",
     price: Number(input.price) || 0,
-    currency: input.currency || "USD",
+    currency: "INR", // all prices are in INR (manual bank / UPI payments)
     allowInstalments: Boolean(input.allowInstalments),
     maxInstalments: input.maxInstalments ? Math.min(12, Math.max(2, input.maxInstalments)) : 3,
     instalmentFrequencyDays: input.instalmentFrequencyDays ? Math.max(7, input.instalmentFrequencyDays) : 30,
@@ -178,13 +203,18 @@ export const updateCourse = async (
   if (input.level !== undefined) course.level = input.level;
   if (input.language !== undefined) course.language = input.language.trim();
   if (input.price !== undefined) course.price = Math.max(0, Number(input.price));
-  if (input.currency !== undefined) course.currency = input.currency.trim();
+  // Currency is fixed to INR for manual bank / UPI payments.
   if (input.allowInstalments !== undefined) course.allowInstalments = Boolean(input.allowInstalments);
   if (input.maxInstalments !== undefined) course.maxInstalments = Math.min(12, Math.max(2, input.maxInstalments));
   if (input.instalmentFrequencyDays !== undefined)
     course.instalmentFrequencyDays = Math.max(7, input.instalmentFrequencyDays);
   if (input.status !== undefined && ["draft", "published", "archived"].includes(input.status)) {
     course.status = input.status;
+  }
+
+  // Publishing a paid course, or making a published course paid, needs an approved provider.
+  if (course.status === "published" && course.price > 0 && (course.isModified("price") || course.isModified("status"))) {
+    await assertCanPublishPaidCourse(providerId);
   }
 
   await course.save();
@@ -205,9 +235,16 @@ export const deleteCourse = async (courseId: string, providerId: string): Promis
     throw new Error("Forbidden: You do not own this course");
   }
 
+  // F-11: never erase learners' enrolments (and their payment history) by deleting the course.
+  const enrolled = await Enrollment.countDocuments({ course: course._id });
+  if (enrolled > 0) {
+    const err: any = new Error("Course has enrolled learners — archive it instead of deleting it.");
+    err.statusCode = 409;
+    err.code = "COURSE_HAS_ENROLLMENTS";
+    throw err;
+  }
+
   await Course.findByIdAndDelete(courseId);
-  // Also clean up enrollments associated with this course
-  await Enrollment.deleteMany({ course: course._id });
 };
 
 export const togglePublishCourse = async (
@@ -240,6 +277,10 @@ export const togglePublishCourse = async (
       throw new Error(
         "Cannot publish course without curriculum. Please add at least one section and lesson first."
       );
+    }
+
+    if (course.price > 0 && course.status !== "published") {
+      await assertCanPublishPaidCourse(providerId);
     }
 
     course.status = "published";
@@ -499,11 +540,18 @@ export const deleteCourseLesson = async (
 // ================= MARKETPLACE BROWSE =================
 export const getMarketplaceCourses = async (
   query: CourseFilterQuery
-): Promise<{ courses: ICourse[]; total: number; categories: string[] }> => {
+): Promise<{
+  courses: ICourse[];
+  total: number;
+  categories: string[];
+  page: number;
+  limit: number;
+  totalPages: number;
+}> => {
   const filter: any = { status: "published" };
 
   if (query.search && query.search.trim()) {
-    const searchRegex = new RegExp(query.search.trim(), "i");
+    const searchRegex = new RegExp(escapeRegex(query.search.trim()), "i");
     filter.$or = [
       { title: searchRegex },
       { description: searchRegex },
@@ -536,7 +584,14 @@ export const getMarketplaceCourses = async (
     sortOption = { price: -1 };
   }
 
-  const courses = await Course.find(filter).sort(sortOption);
+  const paginated = query.page !== undefined || query.limit !== undefined;
+  const limit = paginated ? Math.min(Math.max(Math.trunc(Number(query.limit) || 20), 1), 100) : 500;
+  const page = paginated ? Math.max(Math.trunc(Number(query.page) || 1), 1) : 1;
+
+  const courses = await Course.find(filter)
+    .sort({ ...sortOption, _id: -1 })
+    .skip((page - 1) * limit)
+    .limit(limit);
   const total = await Course.countDocuments(filter);
 
   // Distinct categories available in published courses
@@ -546,5 +601,8 @@ export const getMarketplaceCourses = async (
     courses,
     total,
     categories: distinctCategories.filter(Boolean),
+    page,
+    limit,
+    totalPages: Math.max(Math.ceil(total / limit), 1),
   };
 };

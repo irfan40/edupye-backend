@@ -49,7 +49,7 @@ export async function createLiveClass(req: Request, res: Response): Promise<void
       rtcConfig,
     });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message || "Failed to create live class" });
+    res.status(err.statusCode || 400).json({ success: false, error: err.message || "Failed to create live class", message: err.message || "Failed to create live class" });
   }
 }
 
@@ -202,7 +202,7 @@ export async function getLiveClassDetails(req: Request, res: Response): Promise<
 
     const access = await liveClassService.verifySessionAccess(sessionId, userId, true);
     if (!access.authorized || (!access.session && !access.isWaiting)) {
-      res.status(403).json({ success: false, error: access.error || "Access denied" });
+      res.status(/not found/i.test(access.error || "") ? 404 : 403).json({ success: false, error: access.error || "Access denied" });
       return;
     }
 

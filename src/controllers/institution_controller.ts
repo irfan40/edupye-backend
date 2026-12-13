@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { statusForError } from "../utils/http_errors";
 import * as institutionService from "../services/institution_service";
 
 const getParam = (param: string | string[] | undefined): string => {
@@ -43,7 +44,7 @@ export async function createInstitution(req: Request, res: Response): Promise<vo
       data: result,
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to create institution.",
     });
@@ -67,7 +68,7 @@ export async function getMyInstitutions(req: Request, res: Response): Promise<vo
       data: institutions,
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to fetch institutions.",
     });
@@ -91,7 +92,7 @@ export async function getInstitution(req: Request, res: Response): Promise<void>
       },
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to fetch institution.",
     });
@@ -104,8 +105,11 @@ export async function getInstitution(req: Request, res: Response): Promise<void>
  */
 export async function updateInstitution(req: Request, res: Response): Promise<void> {
   try {
-    const institutionId = getParam(req.params.id) || req.institutionId || "";
-    const updated = await institutionService.updateInstitution(institutionId, req.body);
+    const institutionId = req.institutionId || getParam(req.params.id) || "";
+    // Approval status and ownership are platform-controlled (set by the admin application),
+    // never by the institution's own members.
+    const { status: _status, owner: _owner, ...profileUpdates } = (req.body || {}) as Record<string, unknown>;
+    const updated = await institutionService.updateInstitution(institutionId, profileUpdates as any);
 
     res.json({
       success: true,
@@ -113,7 +117,7 @@ export async function updateInstitution(req: Request, res: Response): Promise<vo
       data: updated,
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to update institution.",
     });
@@ -134,7 +138,7 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
       data,
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to fetch dashboard metrics.",
     });
@@ -164,7 +168,7 @@ export async function getMembers(req: Request, res: Response): Promise<void> {
       total: data.total,
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to fetch institution members.",
     });
@@ -201,7 +205,7 @@ export async function getMember(req: Request, res: Response): Promise<void> {
       data: member,
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to fetch member details.",
     });
@@ -268,7 +272,7 @@ export async function addMember(req: Request, res: Response): Promise<void> {
       data: membership,
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to add member.",
     });
@@ -307,7 +311,7 @@ export async function updateMember(req: Request, res: Response): Promise<void> {
       data: updated,
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to update member.",
     });
@@ -340,7 +344,7 @@ export async function removeMember(req: Request, res: Response): Promise<void> {
     );
     res.json(result);
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to remove member.",
     });
@@ -365,7 +369,7 @@ export async function getInvitationInfo(req: Request, res: Response): Promise<vo
       data: info,
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to retrieve invitation details.",
     });
@@ -400,7 +404,7 @@ export async function acceptInvitation(req: Request, res: Response): Promise<voi
       data: result.membership,
     });
   } catch (error: any) {
-    res.status(error.statusCode || 500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error.message || "Failed to accept invitation.",
     });

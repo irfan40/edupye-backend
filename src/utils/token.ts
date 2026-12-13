@@ -1,3 +1,5 @@
+import { devOnlySecret } from "./dev_secret";
+import { isProductionMode } from "../config/env";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 
@@ -7,6 +9,8 @@ export interface TokenPayload {
   role?: string;
   activeRole?: string;
   roles?: string[];
+  /** User.tokenVersion at sign-in; bumping it ends every session of that user (S-19). */
+  tv?: number;
   iat?: number;
   exp?: number;
 }
@@ -14,10 +18,10 @@ export interface TokenPayload {
 export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET || process.env.AUTH_SECRET;
   if (!secret) {
-    if (process.env.NODE_ENV === "production") {
+    if (isProductionMode()) {
       throw new Error("FATAL: JWT_SECRET or AUTH_SECRET must be set in production mode.");
     }
-    return "edupye_core_jwt_secret_key_2026_default_dev";
+    return devOnlySecret("JWT_SECRET");
   }
   return secret;
 }
@@ -34,6 +38,7 @@ export function generateSessionToken(
     userType?: string;
     activeRole?: string;
     roles?: string[];
+    tokenVersion?: number;
   },
   expiresIn = DEFAULT_EXPIRY
 ): string {
@@ -50,6 +55,7 @@ export function generateSessionToken(
     role: currentActiveRole,
     activeRole: currentActiveRole,
     roles: currentRoles,
+    tv: typeof user.tokenVersion === "number" ? user.tokenVersion : 0,
   };
 
   const options: jwt.SignOptions = {
@@ -76,7 +82,7 @@ export function verifySessionToken(token: string): TokenPayload | null {
   if (trimmed.split(".").length === 3) {
     try {
       const secret = getJwtSecret();
-      const decoded = jwt.verify(trimmed, secret) as any;
+      const decoded = jwt.verify(trimmed, secret, { algorithms: ["HS256"] }) as any;
       const resolvedUserId = (decoded._id || decoded.id || decoded.userId)?.toString();
       if (decoded && resolvedUserId) {
         return {

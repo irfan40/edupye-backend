@@ -1,4 +1,6 @@
+import { isProductionMode } from "../config/env";
 import crypto from "node:crypto";
+import { devOnlySecret } from "../utils/dev_secret";
 import mongoose from "mongoose";
 import User, { IUser } from "../models/User";
 import TeacherProfile, { ITeacherProfile } from "../models/TeacherProfile";
@@ -97,7 +99,7 @@ import SSOTokenRegistry from "../models/SSOTokenRegistry";
  * Immediately fails boot in production if secret is missing or insecure (<32 characters).
  */
 export function validateSSOConfigurationOnStartup(): void {
-  const isProd = process.env.NODE_ENV === "production";
+  const isProd = isProductionMode();
   const secret = process.env.EDUPYE_SSO_SECRET || process.env.CROSS_MODULE_SSO_SECRET;
 
   if (isProd) {
@@ -115,7 +117,7 @@ export function validateSSOConfigurationOnStartup(): void {
 }
 
 export const getSSOSecret = (): string => {
-  const isProd = process.env.NODE_ENV === "production";
+  const isProd = isProductionMode();
   const secret = process.env.EDUPYE_SSO_SECRET || process.env.CROSS_MODULE_SSO_SECRET;
 
   if (isProd) {
@@ -132,7 +134,7 @@ export const getSSOSecret = (): string => {
     return secret;
   }
 
-  return secret || "edupye_cross_module_sso_master_secret_2026";
+  return secret || devOnlySecret("EDUPYE_SSO_SECRET");
 };
 
 export const ALLOWED_SSO_ISSUERS = new Set<string>([

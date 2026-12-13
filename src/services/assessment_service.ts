@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import mongoose from "mongoose";
 import path from "path";
 import { GoogleGenAI } from "@google/genai";
@@ -565,6 +566,7 @@ export async function saveAssessment(payload: {
             academicYear: matchingCtx.academicYear || "2026-2027",
             type: matchingCtx.contextType === "tuition" ? "tuition" : "institution",
             organizationId: matchingCtx.organizationId,
+            teacherProfileId: matchingCtx.teacherId,
           });
           matchingCtx.classSectionId = cs._id as mongoose.Types.ObjectId;
           await matchingCtx.save();
@@ -590,6 +592,7 @@ export async function saveAssessment(payload: {
         academicYear: ctx.academicYear || "2026-2027",
         type: ctx.contextType === "tuition" ? "tuition" : "institution",
         organizationId: ctx.organizationId,
+        teacherProfileId: ctx.teacherId,
       });
       ctx.classSectionId = cs._id as mongoose.Types.ObjectId;
       await ctx.save();
@@ -770,11 +773,11 @@ export async function listTeacherAssessments(filters: {
   }
 
   if (filters.subject) {
-    query.subject = new RegExp(`^${filters.subject.trim()}$`, "i");
+    query.subject = new RegExp(`^${escapeRegex(filters.subject.trim())}$`, "i");
   }
 
   if (filters.classLevel) {
-    query.classLevel = new RegExp(`^${filters.classLevel.trim()}$`, "i");
+    query.classLevel = new RegExp(`^${escapeRegex(filters.classLevel.trim())}$`, "i");
   }
 
   if (filters.sourceFormat) {
@@ -788,9 +791,9 @@ export async function listTeacherAssessments(filters: {
   if (filters.search) {
     const s = filters.search.trim();
     query.$or = [
-      { title: new RegExp(s, "i") },
-      { description: new RegExp(s, "i") },
-      { topic: new RegExp(s, "i") },
+      { title: new RegExp(escapeRegex(s), "i") },
+      { description: new RegExp(escapeRegex(s), "i") },
+      { topic: new RegExp(escapeRegex(s), "i") },
     ];
   }
 

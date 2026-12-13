@@ -13,6 +13,29 @@ import TeacherPayout from "../models/TeacherPayout";
 import SessionRecording from "../models/SessionRecording";
 import StudentMembership from "../models/StudentMembership";
 import StudentProfile from "../models/StudentProfile";
+import TeacherProfile from "../models/TeacherProfile";
+import TeachingContext from "../models/TeachingContext";
+import ClassSection from "../models/ClassSection";
+
+const HOST_ROLES = ["teacher", "tuition_provider", "provider", "institution"];
+const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
+
+/** Only teaching accounts may start (host) live classes. */
+function canHost(user: any): boolean {
+  return HOST_ROLES.includes(String(user?.userType)) || (user?.roles || []).some((r: string) => HOST_ROLES.includes(r));
+}
+
+/** True when the user is a student of the host: member of a class the host teaches, or enrolled in one of the host's tuition programmes. */
+async function isStudentOfHost(hostId: mongoose.Types.ObjectId | string, userId: string): Promise<boolean> {
+  if (!mongoose.Types.ObjectId.isValid(userId)) return false;
+  const inProgramme = await TuitionProgram.exists({ teacherIds: hostId, enrolledStudentIds: userId });
+  if (inProgramme) return true;
+  const teacher = await TeacherProfile.findOne({ userId: hostId }).select("_id").lean();
+  const student = await StudentProfile.findOne({ userId }).select("_id").lean();
+  if (!teacher || !student) return false;
+  const classIds = await TeachingContext.find({ teacherId: teacher._id }).distinct("classSectionId");
+  return !!(await StudentMembership.exists({ studentProfileId: student._id, classSectionId: { $in: classIds }, isActive: true }));
+}
 
 export interface CreateLiveSessionInput {
   title: string;
@@ -41,6 +64,52 @@ export async function createLiveSession(
   const host = await User.findById(hostId);
   if (!host) {
     throw new Error("Host user not found");
+  }
+  if (!canHost(host)) {
+    throw httpError(403, "Only teachers and tuition providers can start a live class");
+  }
+  if (!input.title || typeof input.title !== "string" || !input.title.trim()) {
+    throw httpError(400, "Live class title is required");
+  }
+  for (const id of [input.tuitionSessionId, input.batchId, input.offeringId, input.lessonPlanId, ...(input.authorizedStudentIds || [])]) {
+    if (id !== undefined && id !== null && id !== "" && !mongoose.Types.ObjectId.isValid(String(id))) {
+      throw httpError(400, "Invalid ID in live class request");
+    }
+  }
+
+  // A session may only be linked to the host's own class section / programme / tuition session.
+  if (input.batchId) {
+    const section = await ClassSection.exists({ _id: input.batchId });
+    if (section) {
+      const teacher = await TeacherProfile.findOne({ userId: host._id }).select("_id").lean();
+      const teaches = teacher && (await TeachingContext.exists({ teacherId: teacher._id, classSectionId: input.batchId }));
+      if (!teaches) throw httpError(403, "You can only start live classes for your own classes");
+    } else {
+      const programme = await TuitionProgram.findById(input.batchId).select("teacherIds").lean();
+      if (programme && !programme.teacherIds?.some((t: any) => t.toString() === hostId)) {
+        throw httpError(403, "You can only start live classes for your own programmes");
+      }
+    }
+  }
+  if (input.tuitionSessionId) {
+    const ts = await TuitionSession.findById(input.tuitionSessionId).select("providerId").lean();
+    if (ts && ts.providerId?.toString() !== hostId) {
+      throw httpError(403, "You can only start your own tuition sessions");
+    }
+  }
+
+  // Starting the same class twice returns the room that is already live instead of opening a second one.
+  const existingLive = await LiveClassSession.findOne({
+    hostId: host._id,
+    status: "live",
+    ...(input.tuitionSessionId
+      ? { tuitionSessionId: input.tuitionSessionId }
+      : input.batchId
+      ? { batchId: input.batchId }
+      : { title: input.title.trim(), sessionType: input.sessionType || "smartboard_ad_hoc" }),
+  });
+  if (existingLive) {
+    return existingLive;
   }
 
   // Ensure authorized students list is populated
@@ -257,9 +326,7 @@ export async function verifySessionAccess(
         userId === enquiry.assignedTutorId?.toString() ||
         userId.startsWith("demo-tutor-") ||
         userId.startsWith("dtch_") ||
-        (userDoc?.teacherCode && userDoc.teacherCode === enquiry.assignedTutorCode) ||
-        userDoc?.roles?.includes("teacher" as any) ||
-        userDoc?.userType === "teacher"
+        (userDoc?.teacherCode && userDoc.teacherCode === enquiry.assignedTutorCode)
       );
 
       return {
@@ -356,22 +423,30 @@ export async function verifySessionAccess(
         ? [{ batchId: new mongoose.Types.ObjectId(classSectionIdStr) }]
         : [];
 
+    // Title-addressed rooms are only ever the caller's own; class rooms are found by class id.
     session = await LiveClassSession.findOne({
       $or: [
-        { title: new RegExp(`^${escapedId}$`, "i") },
-        { title: new RegExp(`^Classroom: ${escapedId}$`, "i") },
+        ...(mongoose.Types.ObjectId.isValid(userId)
+          ? [
+              { title: new RegExp(`^${escapedId}$`, "i"), hostId: new mongoose.Types.ObjectId(userId) },
+              { title: new RegExp(`^Classroom: ${escapedId}$`, "i"), hostId: new mongoose.Types.ObjectId(userId) },
+            ]
+          : []),
         ...batchMatch,
       ],
       status: "live",
     }).sort({ startedAt: -1 });
 
     if (!session) {
-      const userDoc = await User.findById(userId);
-      const isTeacherOrProvider = userDoc?.roles?.some((r: string) =>
-        ["teacher", "tuition_provider", "institution", "admin", "super_admin"].includes(r)
-      );
+      const userDoc = mongoose.Types.ObjectId.isValid(userId) ? await User.findById(userId) : null;
+      // Rooms are created on demand only for a class the teacher actually teaches ("class-<classSectionId>").
+      let ownsClassRoom = false;
+      if (userDoc && canHost(userDoc) && classSectionIdStr && mongoose.Types.ObjectId.isValid(classSectionIdStr)) {
+        const teacher = await TeacherProfile.findOne({ userId: userDoc._id }).select("_id").lean();
+        ownsClassRoom = !!(teacher && (await TeachingContext.exists({ teacherId: teacher._id, classSectionId: classSectionIdStr })));
+      }
 
-      if (isTeacherOrProvider) {
+      if (ownsClassRoom) {
         session = await LiveClassSession.create({
           title: sessionId.startsWith("class-")
             ? `Live Class ${sessionId.replace("class-", "#")}`
@@ -389,6 +464,8 @@ export async function verifySessionAccess(
           settings: { allowMicrophone: true, allowCamera: true, allowScreenShare: true, allowChat: true },
           startedAt: new Date(),
         });
+      } else if (userDoc && canHost(userDoc)) {
+        return { authorized: false, isHost: false, error: "Classroom session not found" };
       } else {
         return {
           authorized: true,
@@ -439,13 +516,24 @@ export async function verifySessionAccess(
     return { authorized: true, isHost: false, session };
   }
 
-  // If no explicit student IDs set, or ad-hoc smartboard session, allow authenticated users
+  // Ad-hoc rooms and rooms without an explicit list are open to the host's own students only
+  // (members of classes the host teaches or of the host's tuition programmes) - never to any signed-in user.
   if (
     session.sessionType === "smartboard_ad_hoc" ||
     !session.authorizedStudentIds ||
     session.authorizedStudentIds.length === 0
   ) {
-    return { authorized: true, isHost: false, session };
+    if (await isStudentOfHost(session.hostId, userId)) {
+      return { authorized: true, isHost: false, session };
+    }
+  }
+
+  // Class-section rooms: active members of that class may join.
+  if (session.batchId && mongoose.Types.ObjectId.isValid(userId)) {
+    const student = await StudentProfile.findOne({ userId }).select("_id").lean();
+    if (student && (await StudentMembership.exists({ studentProfileId: student._id, classSectionId: session.batchId, isActive: true }))) {
+      return { authorized: true, isHost: false, session };
+    }
   }
 
   // If no explicit student IDs set, allow enrolled students from offering/batch
@@ -603,7 +691,7 @@ export async function endLiveSession(
             providerId: session.hostId,
             records: studentRecords,
           },
-          { upsert: true, new: true }
+          { upsert: true, returnDocument: "after" }
         );
       }
     } catch (attErr) {

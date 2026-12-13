@@ -35,22 +35,29 @@ const allowedMimeTypes = new Set([
   "text/markdown",
 ]);
 
+export const COURSE_ASSET_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".pdf",
+  ".mp4",
+  ".webm",
+  ".txt",
+  ".md",
+]);
+
+// F-14: the extension must be allowed (a declared MIME type alone is not trusted); the content
+// signature is checked after upload in the controller.
 const fileFilter: multer.Options["fileFilter"] = (req, file, cb) => {
   const extension = path.extname(file.originalname).toLowerCase();
-  const allowedExtensions = new Set([
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".webp",
-    ".pdf",
-    ".mp4",
-    ".webm",
-    ".txt",
-    ".md",
-  ]);
-
-  if (!allowedMimeTypes.has(file.mimetype) && !allowedExtensions.has(extension)) {
-    cb(new Error("Unsupported file format for course asset."));
+  const mimeOk = allowedMimeTypes.has(file.mimetype) || file.mimetype === "application/octet-stream";
+  if (!COURSE_ASSET_EXTENSIONS.has(extension) || !mimeOk) {
+    const err: any = new Error(
+      "Unsupported file format for course asset. Allowed: PNG, JPEG, WEBP, PDF, MP4, WEBM, TXT, MD."
+    );
+    err.statusCode = 400;
+    cb(err);
     return;
   }
 

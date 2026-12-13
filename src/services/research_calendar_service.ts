@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import mongoose from "mongoose";
 import ResearchCalendarEvent, {
   IResearchCalendarEvent,
@@ -99,6 +100,17 @@ const verifyProjectMember = async (
   return Boolean(isCollab);
 };
 
+/** F-21: dates must be real dates and an event cannot end before it starts. */
+function assertValidEventRange(start: Date, end?: Date | null): void {
+  if (!(start instanceof Date) || isNaN(start.getTime())) {
+    throw new Error("Invalid event start date");
+  }
+  if (end) {
+    if (isNaN(end.getTime())) throw new Error("Invalid event end date");
+    if (end.getTime() < start.getTime()) throw new Error("Event end date cannot be before its start date");
+  }
+}
+
 export const researchCalendarService = {
   /**
    * Create a new standalone research calendar event (milestone, meeting, deadline, etc.)
@@ -161,6 +173,7 @@ export const researchCalendarService = {
     const creatorObjId = new mongoose.Types.ObjectId(researcherId);
     const startDate = new Date(input.startDate);
     const endDate = input.endDate ? new Date(input.endDate) : undefined;
+    assertValidEventRange(startDate, endDate);
 
     const event = await ResearchCalendarEvent.create({
       projectId: project._id,
@@ -308,6 +321,9 @@ export const researchCalendarService = {
     if (input.endDate !== undefined) {
       event.endDate = input.endDate ? new Date(input.endDate) : undefined;
     }
+    if (input.startDate !== undefined || input.endDate !== undefined) {
+      assertValidEventRange(event.startDate, event.endDate);
+    }
 
     if (input.allDay !== undefined) {
       event.allDay = Boolean(input.allDay);
@@ -449,7 +465,7 @@ export const researchCalendarService = {
       }
 
       if (options.search && options.search.trim()) {
-        const regex = new RegExp(options.search.trim(), "i");
+        const regex = new RegExp(escapeRegex(options.search.trim()), "i");
         eventQuery.$or = [{ title: regex }, { description: regex }, { location: regex }];
       }
 
@@ -481,7 +497,7 @@ export const researchCalendarService = {
       }
 
       if (options.search && options.search.trim()) {
-        const regex = new RegExp(options.search.trim(), "i");
+        const regex = new RegExp(escapeRegex(options.search.trim()), "i");
         taskQuery.$or = [{ title: regex }, { description: regex }];
       }
 

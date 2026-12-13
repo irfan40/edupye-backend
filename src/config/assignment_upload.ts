@@ -231,6 +231,23 @@ export const verifyFileContentSignature = async (
         : { valid: false, reason: `Invalid Compound Document signature for ${ext}.` };
     }
 
+    // MP4 / MOV family: "ftyp" box at offset 4
+    if (ext === ".mp4") {
+      const isMp4 =
+        bytesRead >= 8 &&
+        buffer[4] === 0x66 &&
+        buffer[5] === 0x74 &&
+        buffer[6] === 0x79 &&
+        buffer[7] === 0x70;
+      return isMp4 ? { valid: true } : { valid: false, reason: "Invalid MP4 signature (missing ftyp box)." };
+    }
+
+    // WebM / Matroska: EBML header 0x1A 0x45 0xDF 0xA3
+    if (ext === ".webm") {
+      const isWebm = buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+      return isWebm ? { valid: true } : { valid: false, reason: "Invalid WebM signature." };
+    }
+
     // Plain text / Markdown / CSV: content policy check for binary null bytes
     if (ext === ".txt" || ext === ".md" || ext === ".csv") {
       for (let i = 0; i < bytesRead; i++) {

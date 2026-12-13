@@ -124,7 +124,7 @@ export async function updateAdminSection(req: Request, res: Response): Promise<v
           ...(!label && !def ? { label: sectionKey } : {}),
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     ).lean();
 
     res.json({ success: true, section: updated });
@@ -162,7 +162,7 @@ export async function resetAdminSection(req: Request, res: Response): Promise<vo
           updatedBy: adminActor,
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     ).lean();
 
     res.json({ success: true, section: updated });

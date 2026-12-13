@@ -4,6 +4,8 @@ import {
   getGeminiModel,
   GEMINI_FALLBACK_MODELS,
   classifyGeminiError,
+  AIUnavailableError,
+  AI_NOT_CONFIGURED_MESSAGE,
 } from "../config/gemini_config";
 
 const CANDIDATE_MODELS = [
@@ -82,7 +84,7 @@ async function callGemini(prompt: string): Promise<{ text: string; isQuotaExhaus
 /**
  * Generates offline pedagogical response if AI quota is exhausted or API is unavailable.
  */
-function generateOfflineTeacherResponse(query: string, context?: TeacherPageContext): TeacherAIChatResult {
+function generateOfflineTeacherResponse(query: string, context?: TeacherPageContext): TeacherAIChatResult | null {
   const q = query.toLowerCase();
 
   // Concept: Wave motion / Physics
@@ -152,35 +154,8 @@ Students frequently forget that plants perform **cellular respiration constantly
     };
   }
 
-  // Generic Academic Response
-  return {
-    reply: `### 📚 Pedagogical Insights for: "${query}"
-
-Here are structured teaching guidelines and clear conceptual anchors for your classroom:
-
-1. **Foundational Framing**:
-   - Begin by anchoring this concept to something tangible that students observe in everyday life before introducing formal equations or definitions.
-   - Clarify the core governing principles and verify standard terminology and units.
-
-2. **Scaffolded Explanation**:
-   - **Step 1 (Intuition)**: What is the underlying physical, chemical, or mathematical phenomenon?
-   - **Step 2 (Formal Rule)**: State the law, theorem, or mechanism clearly.
-   - **Step 3 (Worked Application)**: Walk through a standard problem or scenario step-by-step.
-
-3. **Active Student Engagement**:
-   - Ask a predictive question: *"What do you think happens if we double variable X?"*
-   - Have students turn to a partner and explain the concept in their own words for 60 seconds (Think-Pair-Share).
-
----
-
-*Tip: You can ask me for a classroom analogy, formative assessment questions, or a 45-minute lesson plan breakdown!*`,
-    suggestions: [
-      "Explain this using a real-world analogy",
-      "Suggest 3 check-for-understanding questions",
-      "What are the most common student misconceptions here?",
-    ],
-    isQuotaExhausted: true,
-  };
+  // F-12: no generic template; topics without a saved note report AI as unavailable.
+  return null;
 }
 
 /**
@@ -239,10 +214,19 @@ TEACHER'S QUERY:
 
 Provide your expert pedagogical response now:`;
 
+  if (!getGeminiClient()) {
+    throw new AIUnavailableError(AI_NOT_CONFIGURED_MESSAGE);
+  }
+
   const { text, isQuotaExhausted } = await callGemini(prompt);
 
   if (!text || text.trim().length === 0) {
-    return generateOfflineTeacherResponse(message, pageContext);
+    // Provider failed: a saved teaching note may be shown (flagged isQuotaExhausted), never generated filler.
+    const saved = generateOfflineTeacherResponse(message, pageContext);
+    if (saved) return saved;
+    throw isQuotaExhausted
+      ? new AIUnavailableError("The AI usage limit has been reached. Please try again later.", 429, "AI_QUOTA_EXCEEDED")
+      : new AIUnavailableError("The AI service is temporarily unavailable. Please try again later.");
   }
 
   // Extract suggestions from JSON block if present

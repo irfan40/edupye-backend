@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import mongoose from "mongoose";
 import TuitionProviderProfile, {
   ITuitionProviderProfile,
@@ -51,7 +52,7 @@ export const searchTuitionProviders = async (params: MarketplaceSearchParams) =>
   };
 
   if (params.search?.trim()) {
-    const searchRegex = new RegExp(params.search.trim(), "i");
+    const searchRegex = new RegExp(escapeRegex(params.search.trim()), "i");
     filter.$or = [
       { fullName: searchRegex },
       { headline: searchRegex },
@@ -90,7 +91,7 @@ export const searchTuitionProviders = async (params: MarketplaceSearchParams) =>
   }
 
   if (params.qualification?.trim()) {
-    const qualRegex = new RegExp(params.qualification.trim(), "i");
+    const qualRegex = new RegExp(escapeRegex(params.qualification.trim()), "i");
     filter.$or = [
       ...(filter.$or || []),
       { qualifications: qualRegex },
@@ -219,7 +220,7 @@ export const searchTuitionOfferings = async (params: OfferingSearchParams) => {
   }
 
   if (params.qualification?.trim()) {
-    const qualRegex = new RegExp(params.qualification.trim(), "i");
+    const qualRegex = new RegExp(escapeRegex(params.qualification.trim()), "i");
     providerFilter.$or = [
       { qualifications: qualRegex },
       { "education.degree": qualRegex },
@@ -260,7 +261,7 @@ export const searchTuitionOfferings = async (params: OfferingSearchParams) => {
   };
 
   if (params.search?.trim()) {
-    const sRegex = new RegExp(params.search.trim(), "i");
+    const sRegex = new RegExp(escapeRegex(params.search.trim()), "i");
     offeringFilter.$or = [
       { title: sRegex },
       { description: sRegex },

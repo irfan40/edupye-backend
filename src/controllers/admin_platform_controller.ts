@@ -2,6 +2,16 @@ import { Request, Response } from "express";
 import mongoose from "mongoose";
 import User from "../models/User";
 
+// Admin accounts are never moderated through these platform endpoints (user management has its own
+// hierarchy checks in admin_user_controller). adminRole: null matches a missing or null adminRole.
+const CANDIDATE_FILTER = { role: { $in: ["user", "candidate", "USER", null] }, adminRole: null };
+const recruiterFilter = (entityType: string) => ({ role: "recruiter", entityType, adminRole: null });
+const badId = (id: unknown, res: Response): boolean => {
+  if (typeof id === "string" && mongoose.Types.ObjectId.isValid(id)) return false;
+  res.status(400).json({ success: false, message: "Invalid ID" });
+  return true;
+};
+
 // Dynamic schemas for collections in the shared database
 const UserProfileSchema = new mongoose.Schema(
   {
@@ -206,6 +216,7 @@ export const adminPlatformController = {
   async updateCandidateStatus(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
+      if (badId(id, res)) return;
       const { accountStatus, verificationStatus } = req.body;
 
       const updateData: any = {};
@@ -216,10 +227,10 @@ export const adminPlatformController = {
         updateData.isEmailVerified = verificationStatus === "Verified";
       }
 
-      const updated = await User.findByIdAndUpdate(
-        id,
+      const updated = await User.findOneAndUpdate(
+        { _id: id, ...CANDIDATE_FILTER } as any,
         { $set: updateData },
-        { new: true }
+        { returnDocument: "after" }
       ).lean();
       if (!updated) {
         res.status(404).json({ success: false, message: "Candidate not found" });
@@ -243,7 +254,12 @@ export const adminPlatformController = {
   async deleteCandidate(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
-      await User.findByIdAndUpdate(id, { $set: { status: "Locked" } });
+      if (badId(id, res)) return;
+      const archived = await User.findOneAndUpdate({ _id: id, ...CANDIDATE_FILTER } as any, { $set: { status: "Locked" } });
+      if (!archived) {
+        res.status(404).json({ success: false, message: "Candidate not found" });
+        return;
+      }
       res.json({ success: true, message: "Candidate archived successfully" });
     } catch (err: any) {
       res.status(500).json({
@@ -375,20 +391,25 @@ export const adminPlatformController = {
   async updateStartupStatus(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
+      if (badId(id, res)) return;
       const { accountStatus, verificationStatus } = req.body;
       const updateData: any = {};
       if (accountStatus) updateData.accountStatus = accountStatus;
       if (verificationStatus) updateData.verificationStatus = verificationStatus;
 
-      let updated = await RecruiterOrganization.findByIdAndUpdate(
-        id,
+      let updated = await RecruiterOrganization.findOneAndUpdate(
+        { _id: id, entity: "startup" },
         { $set: updateData },
-        { new: true }
+        { returnDocument: "after" }
       ).lean();
       if (!updated) {
-        await User.findByIdAndUpdate(id, {
+        const user = await User.findOneAndUpdate({ _id: id, ...recruiterFilter("startup") } as any, {
           $set: { status: accountStatus === "Suspended" ? "Locked" : "Active" },
         });
+        if (!user) {
+          res.status(404).json({ success: false, message: "Startup not found" });
+          return;
+        }
       }
 
       res.json({
@@ -408,9 +429,14 @@ export const adminPlatformController = {
   async deleteStartup(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
-      await RecruiterOrganization.findByIdAndUpdate(id, {
+      if (badId(id, res)) return;
+      const archived = await RecruiterOrganization.findOneAndUpdate({ _id: id, entity: "startup" }, {
         $set: { accountStatus: "Suspended" },
       });
+      if (!archived) {
+        res.status(404).json({ success: false, message: "Startup not found" });
+        return;
+      }
       res.json({ success: true, message: "Startup archived successfully" });
     } catch (err: any) {
       res.status(500).json({
@@ -536,20 +562,25 @@ export const adminPlatformController = {
   async updateCompanyStatus(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
+      if (badId(id, res)) return;
       const { accountStatus, verificationStatus } = req.body;
       const updateData: any = {};
       if (accountStatus) updateData.accountStatus = accountStatus;
       if (verificationStatus) updateData.verificationStatus = verificationStatus;
 
-      let updated = await RecruiterOrganization.findByIdAndUpdate(
-        id,
+      let updated = await RecruiterOrganization.findOneAndUpdate(
+        { _id: id, entity: "company" },
         { $set: updateData },
-        { new: true }
+        { returnDocument: "after" }
       ).lean();
       if (!updated) {
-        await User.findByIdAndUpdate(id, {
+        const user = await User.findOneAndUpdate({ _id: id, ...recruiterFilter("company") } as any, {
           $set: { status: accountStatus === "Suspended" ? "Locked" : "Active" },
         });
+        if (!user) {
+          res.status(404).json({ success: false, message: "Company not found" });
+          return;
+        }
       }
 
       res.json({
@@ -569,9 +600,14 @@ export const adminPlatformController = {
   async deleteCompany(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
-      await RecruiterOrganization.findByIdAndUpdate(id, {
+      if (badId(id, res)) return;
+      const archived = await RecruiterOrganization.findOneAndUpdate({ _id: id, entity: "company" }, {
         $set: { accountStatus: "Suspended" },
       });
+      if (!archived) {
+        res.status(404).json({ success: false, message: "Company not found" });
+        return;
+      }
       res.json({ success: true, message: "Company archived successfully" });
     } catch (err: any) {
       res.status(500).json({
@@ -699,20 +735,25 @@ export const adminPlatformController = {
   async updateInstitutionStatus(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
+      if (badId(id, res)) return;
       const { accountStatus, verificationStatus } = req.body;
       const updateData: any = {};
       if (accountStatus) updateData.accountStatus = accountStatus;
       if (verificationStatus) updateData.verificationStatus = verificationStatus;
 
-      let updated = await RecruiterOrganization.findByIdAndUpdate(
-        id,
+      let updated = await RecruiterOrganization.findOneAndUpdate(
+        { _id: id, entity: "institution" },
         { $set: updateData },
-        { new: true }
+        { returnDocument: "after" }
       ).lean();
       if (!updated) {
-        await User.findByIdAndUpdate(id, {
+        const user = await User.findOneAndUpdate({ _id: id, ...recruiterFilter("institution") } as any, {
           $set: { status: accountStatus === "Suspended" ? "Locked" : "Active" },
         });
+        if (!user) {
+          res.status(404).json({ success: false, message: "Institution not found" });
+          return;
+        }
       }
 
       res.json({
@@ -732,9 +773,14 @@ export const adminPlatformController = {
   async deleteInstitution(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
-      await RecruiterOrganization.findByIdAndUpdate(id, {
+      if (badId(id, res)) return;
+      const archived = await RecruiterOrganization.findOneAndUpdate({ _id: id, entity: "institution" }, {
         $set: { accountStatus: "Suspended" },
       });
+      if (!archived) {
+        res.status(404).json({ success: false, message: "Institution not found" });
+        return;
+      }
       res.json({ success: true, message: "Institution archived successfully" });
     } catch (err: any) {
       res.status(500).json({

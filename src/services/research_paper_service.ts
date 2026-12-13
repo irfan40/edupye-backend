@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import path from "path";
 import mongoose from "mongoose";
 import ResearchPaper, { IResearchPaper } from "../models/ResearchPaper";
@@ -6,6 +7,16 @@ import ResearcherProfile from "../models/ResearcherProfile";
 import { getAcademicSearchProvider } from "./academic_search";
 import { extractDocumentText } from "./document_extraction_service";
 import { AcademicSearchResponse, SearchFilters } from "./academic_search/academic_search_types";
+
+/** F-13: restricts a paper query to the caller's library when an owner is known. */
+const ownedPaper = (paperId: string, ownerId?: string): Record<string, any> => {
+  const q: Record<string, any> = { _id: new mongoose.Types.ObjectId(paperId) };
+  if (ownerId !== undefined) {
+    if (!mongoose.isValidObjectId(ownerId)) throw new Error("Paper not found");
+    q.ownerId = new mongoose.Types.ObjectId(ownerId);
+  }
+  return q;
+};
 
 interface UploadedFile {
   originalname: string;
@@ -93,7 +104,7 @@ export const researchPaperService = {
     }
 
     if (filters.search?.trim()) {
-      const regex = new RegExp(filters.search.trim(), "i");
+      const regex = new RegExp(escapeRegex(filters.search.trim()), "i");
       query.$or = [
         { title: regex },
         { abstract: regex },
@@ -111,12 +122,12 @@ export const researchPaperService = {
   /**
    * Get a single paper by ID with full metadata and extracted text
    */
-  getPaperById: async (paperId: string): Promise<IResearchPaper | null> => {
+  getPaperById: async (paperId: string, ownerId?: string): Promise<IResearchPaper | null> => {
     if (!mongoose.isValidObjectId(paperId)) {
       throw new Error("Invalid paper ID format");
     }
 
-    return ResearchPaper.findById(paperId)
+    return ResearchPaper.findOne(ownedPaper(paperId, ownerId))
       .populate("projectIds", "title domain currentStage")
       .lean();
   },
@@ -124,12 +135,12 @@ export const researchPaperService = {
   /**
    * Toggle starred status for a paper
    */
-  toggleStarPaper: async (paperId: string): Promise<IResearchPaper | null> => {
+  toggleStarPaper: async (paperId: string, ownerId?: string): Promise<IResearchPaper | null> => {
     if (!mongoose.isValidObjectId(paperId)) {
       throw new Error("Invalid paper ID format");
     }
 
-    const paper = await ResearchPaper.findById(paperId);
+    const paper = await ResearchPaper.findOne(ownedPaper(paperId, ownerId));
     if (!paper) {
       throw new Error("Paper not found");
     }
@@ -194,17 +205,16 @@ export const researchPaperService = {
     }
 
     const [paper, project] = await Promise.all([
-      ResearchPaper.findById(paperId),
+      ResearchPaper.findOne(ownedPaper(paperId, ownerId)),
       ResearchProject.findById(projectId),
     ]);
 
     if (!paper) throw new Error("Paper not found");
     if (!project) throw new Error("Research project not found");
 
-    if (ownerId && mongoose.isValidObjectId(ownerId)) {
-      if (project.ownerId && !project.ownerId.equals(new mongoose.Types.ObjectId(ownerId))) {
-        throw new Error("Unauthorized: You do not have permission to modify this project");
-      }
+    // F-13: owner or collaborator of the project (throws "Unauthorized: ..." otherwise).
+    if (ownerId !== undefined) {
+      await researchPaperService.getProjectById(projectId, ownerId);
     }
 
     const projectObjId = new mongoose.Types.ObjectId(projectId);
@@ -242,10 +252,8 @@ export const researchPaperService = {
 
     if (!project) throw new Error("Research project not found");
 
-    if (ownerId && mongoose.isValidObjectId(ownerId)) {
-      if (project.ownerId && !project.ownerId.equals(new mongoose.Types.ObjectId(ownerId))) {
-        throw new Error("Unauthorized: You do not have permission to modify this project");
-      }
+    if (ownerId !== undefined) {
+      await researchPaperService.getProjectById(projectId, ownerId);
     }
 
     const projectObjId = new mongoose.Types.ObjectId(projectId);
@@ -438,6 +446,7 @@ export const researchPaperService = {
   }> => {
     let targetPaperIds = paperIds || [];
     if (targetPaperIds.length === 0 && projectId && mongoose.isValidObjectId(projectId)) {
+      if (ownerId !== undefined) await researchPaperService.getProjectById(projectId, ownerId);
       const proj = await ResearchProject.findById(projectId).lean();
       if (proj && proj.paperIds) {
         targetPaperIds = proj.paperIds.map((id) => id.toString());
@@ -449,7 +458,19 @@ export const researchPaperService = {
       throw new Error("No valid papers selected for comparison");
     }
 
-    const papers = await ResearchPaper.find({ _id: { $in: validIds } }).lean();
+    // F-13: papers from the caller's library, or attached to a project the caller can access.
+    const paperQuery: Record<string, any> = { _id: { $in: validIds } };
+    if (ownerId !== undefined) {
+      const access: Record<string, any>[] = [];
+      if (mongoose.isValidObjectId(ownerId)) access.push({ ownerId: new mongoose.Types.ObjectId(ownerId) });
+      if (projectId && mongoose.isValidObjectId(projectId)) {
+        await researchPaperService.getProjectById(projectId, ownerId);
+        access.push({ projectIds: new mongoose.Types.ObjectId(projectId) });
+      }
+      if (access.length === 0) throw new Error("Selected papers not found in database");
+      paperQuery.$or = access;
+    }
+    const papers = await ResearchPaper.find(paperQuery).lean();
     if (papers.length === 0) {
       throw new Error("Selected papers not found in database");
     }

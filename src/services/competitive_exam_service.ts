@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import mongoose from "mongoose";
 import Exam, { IExam } from "../models/Exam";
 import Question, { IQuestion, QuestionType } from "../models/Question";
@@ -121,11 +122,11 @@ export const listPYQs = async (filters: PYQFilterParams = {}) => {
   }
 
   if (filters.topic) {
-    query.topic = new RegExp(filters.topic.trim(), "i");
+    query.topic = new RegExp(escapeRegex(filters.topic.trim()), "i");
   }
 
   if (filters.chapter) {
-    query.chapter = new RegExp(filters.chapter.trim(), "i");
+    query.chapter = new RegExp(escapeRegex(filters.chapter.trim()), "i");
   }
 
   if (filters.questionType) {
@@ -134,10 +135,10 @@ export const listPYQs = async (filters: PYQFilterParams = {}) => {
 
   if (filters.search) {
     query.$or = [
-      { question: new RegExp(filters.search.trim(), "i") },
-      { topic: new RegExp(filters.search.trim(), "i") },
-      { chapter: new RegExp(filters.search.trim(), "i") },
-      { sourceReference: new RegExp(filters.search.trim(), "i") },
+      { question: new RegExp(escapeRegex(filters.search.trim()), "i") },
+      { topic: new RegExp(escapeRegex(filters.search.trim()), "i") },
+      { chapter: new RegExp(escapeRegex(filters.search.trim()), "i") },
+      { sourceReference: new RegExp(escapeRegex(filters.search.trim()), "i") },
     ];
   }
 

@@ -6,14 +6,8 @@ import { researchAiService } from "../services/research_ai_service";
  * Helper to resolve researcher owner ID from request headers or auth context
  */
 const resolveOwnerId = (req: Request): string | undefined => {
-  return (
-    (req.headers["x-researcher-id"] as string) ||
-    (req.headers["x-researcher-profile-id"] as string) ||
-    (req.headers["x-user-id"] as string) ||
-    (req.query.ownerId as string) ||
-    req.body?.ownerId ||
-    undefined
-  );
+  // Identity comes ONLY from the verified session (authenticateResearcher on the router).
+  return req.researcherProfile?._id?.toString();
 };
 
 export const createManuscriptController = async (req: Request, res: Response): Promise<void> => {
@@ -267,9 +261,11 @@ export const manuscriptAiAssistController = async (req: Request, res: Response):
       data: response,
     });
   } catch (error: any) {
-    const statusCode = error?.message?.includes("Unauthorized") ? 403 : 500;
+    const statusCode =
+      error?.statusCode || (error?.message?.includes("Unauthorized") ? 403 : /not found/i.test(error?.message || "") ? 404 : 500);
     res.status(statusCode).json({
       success: false,
+      code: error?.code,
       message: error?.message || "Manuscript AI assistance failed",
     });
   }

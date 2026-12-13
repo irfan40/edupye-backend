@@ -1,33 +1,51 @@
-import { Router } from "express";
+import { Router, Request, Response, NextFunction } from "express";
+import multer from "multer";
+import { authenticateLearner, authenticateProvider, authenticateUser } from "../middlewares/auth_middleware";
+import { getProviderFinancialsController } from "../controllers/payment_controller";
 import {
-  authenticateUser,
-  authenticateLearner,
-  authenticateProvider,
-} from "../middlewares/auth_middleware";
-import {
-  createPaymentOrderController,
-  verifyPaymentController,
-  createNextInstalmentOrderController,
-  getProviderFinancialsController,
-  paymentWebhookController,
-} from "../controllers/payment_controller";
+  createSubmissionController,
+  getMyScreenshotController,
+  getPaymentConfigController,
+  getPaymentQrController,
+  getPaymentQuoteController,
+  listMySubmissionsController,
+} from "../controllers/manual_payment_controller";
+import { MAX_SCREENSHOT_BYTES } from "../services/manual_payment_service";
 
 const router = Router();
 
-// Order creation for Full payment or initial Instalment
-router.post("/create-order", authenticateLearner, createPaymentOrderController);
+/**
+ * Manual bank / UPI payments. Students submit proof of payment; verification
+ * (APPROVED / REJECTED) is done by the separate admin application in the database.
+ * There are deliberately no approval endpoints here.
+ */
+const screenshotUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_SCREENSHOT_BYTES, files: 1, fields: 10 },
+});
 
-// Server-side payment verification (cryptographic & idempotent)
-router.post("/verify", authenticateLearner, verifyPaymentController);
+const uploadScreenshot = (req: Request, res: Response, next: NextFunction): void => {
+  screenshotUpload.single("screenshot")(req, res, (err: unknown) => {
+    if (err) {
+      const message =
+        err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE"
+          ? "The screenshot must be 5 MB or smaller."
+          : "Invalid upload. Attach one screenshot image.";
+      res.status(400).json({ success: false, code: "PAYMENT_VALIDATION_ERROR", message });
+      return;
+    }
+    next();
+  });
+};
 
-// Order creation for subsequent instalment payment
-router.post("/next-instalment", authenticateLearner, createNextInstalmentOrderController);
+router.get("/manual/config", authenticateUser, getPaymentConfigController);
+router.get("/manual/qr", authenticateUser, getPaymentQrController);
+router.get("/manual/quote", authenticateLearner, getPaymentQuoteController);
+router.post("/manual/submissions", authenticateLearner, uploadScreenshot, createSubmissionController);
+router.get("/manual/submissions/mine", authenticateLearner, listMySubmissionsController);
+router.get("/manual/submissions/:id/screenshot", authenticateLearner, getMyScreenshotController);
 
-// Provider Financial Analytics (Revenue, 80:20 split, settlements, transactions)
+// Provider Financial Analytics (revenue, 80:20 split, settlements): historical and manual payments
 router.get("/provider/financials", authenticateProvider, getProviderFinancialsController);
 
-// Payment Gateway Webhook Endpoint
-router.post("/webhook", paymentWebhookController);
-
 export default router;
-

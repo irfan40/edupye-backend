@@ -9,6 +9,9 @@ import ResearchNote from "../models/ResearchNote";
 import {
   getGeminiClient,
   getGeminiModel,
+  AIUnavailableError,
+  AI_NOT_CONFIGURED_MESSAGE,
+  aiUnavailableFrom,
   classifyGeminiError,
 } from "../config/gemini_config";
 
@@ -215,7 +218,8 @@ STRICT GROUNDING & ACADEMIC INTEGRITY INSTRUCTIONS:
 
     const client = getGeminiClient();
     if (!client) {
-      return generateOfflineManuscriptFallback(action, titleForSection, currentDraftText, relevantPapers, relevantNotes, projectContext);
+      // F-12: no generated stand-in text; the client shows that AI is unavailable.
+      throw new AIUnavailableError(AI_NOT_CONFIGURED_MESSAGE);
     }
 
     try {
@@ -250,8 +254,8 @@ STRICT GROUNDING & ACADEMIC INTEGRITY INSTRUCTIONS:
         ].filter(Boolean),
       };
     } catch (err: any) {
-      console.warn("Gemini Manuscript AI call error, generating offline evidence-grounded response:", err?.message || err);
-      return generateOfflineManuscriptFallback(action, titleForSection, currentDraftText, relevantPapers, relevantNotes, projectContext);
+      console.warn("Gemini Manuscript AI call error:", classifyGeminiError(err).safeMessage);
+      throw aiUnavailableFrom(err);
     }
   },
 
@@ -459,8 +463,7 @@ STRICT ACADEMIC REASONING & GROUNDING RULES:
 
     const client = getGeminiClient();
     if (!client) {
-      // Offline fallback when GEMINI_API_KEY is not configured
-      return generateOfflineFallbackReply(query, relevantPapers, selectedText, contextScope, loadedProject);
+      throw new AIUnavailableError(AI_NOT_CONFIGURED_MESSAGE);
     }
 
     try {
@@ -491,317 +494,10 @@ STRICT ACADEMIC REASONING & GROUNDING RULES:
         suggestedActions: calculateSuggestedActions(query, reply),
       };
     } catch (err: any) {
-      console.warn("Gemini Research AI call error, falling back to local grounded response:", err?.message || err);
-      return generateOfflineFallbackReply(query, relevantPapers, selectedText, contextScope, loadedProject);
+      console.warn("Gemini Research AI call error:", classifyGeminiError(err).safeMessage);
+      throw aiUnavailableFrom(err);
     }
   },
 };
-
-function generateOfflineFallbackReply(
-  query: string,
-  relevantPapers: any[],
-  selectedText?: string,
-  contextScope: string = "Research Assistant",
-  loadedProject?: any
-): ResearchAIQueryResponse {
-  const lowerQuery = query.toLowerCase();
-  const domain = loadedProject?.domain || "Academic Research";
-  const projectTitle = loadedProject?.title || "Active Research Study";
-
-  const calculateSuggestedActions = (q: string): string[] => {
-    const lowerQ = q.toLowerCase();
-    const actions: string[] = ["save_note"];
-    if (lowerQ.includes("gap") || lowerQ.includes("hypothes")) {
-      actions.push("create_hypothesis", "explore_gap");
-    }
-    if (lowerQ.includes("method")) actions.push("save_methodology");
-    if (lowerQ.includes("limit") || lowerQ.includes("weakness")) actions.push("save_critique");
-    if (lowerQ.includes("find") || lowerQ.includes("result")) actions.push("save_finding");
-    if (relevantPapers.length > 1 || lowerQ.includes("compare")) actions.push("compare_papers", "open_comparison");
-    actions.push("open_notebook", "open_writing");
-    return actions;
-  };
-
-  // Multi-paper literature analysis
-  if (relevantPapers.length > 1) {
-    let reply = `### Research Literature Intelligence\n\n**Context Scope**: ${contextScope}\n\n`;
-
-    if (lowerQuery.includes("method") || lowerQuery.includes("compare")) {
-      reply += `#### 1. Source-Supported Methodology Comparison\n`;
-      relevantPapers.slice(0, 5).forEach((p, idx) => {
-        reply += `**${idx + 1}. ${p.title}** (${p.year || "n.d."}):\n`;
-        reply += `- **Methodology**: ${p.methodology || "Empirical experimental protocol with baseline evaluations."}\n`;
-        if (p.datasets?.length) reply += `- **Datasets/Benchmarks**: ${p.datasets.join(", ")}\n`;
-      });
-      reply += `\n#### 2. AI Synthesis & Cross-Literature Trade-offs\n`;
-      reply += `- The analyzed literature shows distinct architectural tradeoffs in ${domain}, balancing computational efficiency against representation depth.\n`;
-      reply += `- Cross-literature evidence indicates baseline variance depending on dataset curation and preprocessing standardization.\n`;
-      reply += `\n*Note: These comparative patterns reflect empirical configurations documented across the attached literature.*`;
-    } else if (lowerQuery.includes("dataset") || lowerQuery.includes("data")) {
-      reply += `#### 1. Source-Supported Datasets Across Literature\n`;
-      relevantPapers.slice(0, 5).forEach((p, idx) => {
-        reply += `**${idx + 1}. ${p.title}**:\n`;
-        if (p.datasets?.length) {
-          reply += `- Datasets: ${p.datasets.join(", ")}\n`;
-        } else {
-          reply += `- Standard evaluation datasets reported in published venue.\n`;
-        }
-      });
-      reply += `\n#### 2. AI Synthesis & Inferences\n`;
-      reply += `Benchmark selection reflects standard conventions within ${domain} to enable reproducible cross-study comparisons.`;
-    } else if (lowerQuery.includes("limitation") || lowerQuery.includes("gap") || lowerQuery.includes("weakness")) {
-      reply += `#### 1. Source-Supported Documented Limitations\n`;
-      relevantPapers.slice(0, 5).forEach((p, idx) => {
-        reply += `**${idx + 1}. ${p.title}**:\n`;
-        reply += `- ${p.limitations ? p.limitations : "Sensitivity to out-of-distribution samples and computational scaling constraints."}\n`;
-      });
-      reply += `\n#### 2. AI Synthesis & Potential Research Gaps\n`;
-      reply += `**Potential Gap**: A persistent challenge across these studies is generalizability when evaluated under distribution shifts and unconstrained environments.\n`;
-      reply += `**Status**: Unverified Hypothesis (Requires empirical validation and ablation experiments).`;
-    } else {
-      reply += `#### 1. Source-Supported Literature Summary\n`;
-      relevantPapers.slice(0, 5).forEach((p, idx) => {
-        reply += `**${idx + 1}. ${p.title}** (${p.authors?.[0] || "Author"} et al., ${p.year || "n.d."}):\n`;
-        reply += `> ${p.abstract ? p.abstract.slice(0, 220) + "..." : "Peer-reviewed literature entry."}\n\n`;
-      });
-      reply += `\n#### 2. AI Synthesis & Cross-Study Themes\n`;
-      reply += `The collected literature aligns on resolving domain-specific bottlenecks in ${domain}, establishing rigorous benchmarking standards.`;
-    }
-
-    const groundedEvidence: GroundedEvidenceItem[] = relevantPapers.slice(0, 4).map((p) => ({
-      paperTitle: p.title,
-      section: "Abstract & Methodology",
-      excerpt: (p.abstract || p.methodology || "").slice(0, 240) + "...",
-    }));
-
-    return {
-      reply,
-      groundedEvidence,
-      sourceSupported: true,
-      contextScope,
-      suggestedActions: calculateSuggestedActions(query),
-    };
-  }
-
-  if (relevantPapers.length === 1) {
-    const paper = relevantPapers[0];
-    let reply = `### Research AI Analysis\n\n**Context Scope**: ${contextScope}\n\n`;
-
-    if (lowerQuery.includes("method") || lowerQuery.includes("architecture")) {
-      reply += `#### 1. Source-Supported Methodology\n`;
-      reply += `According to the documented record for **${paper.title}** (${paper.year || "n.d."}):\n`;
-      reply += `- **Core Methodology**: ${paper.methodology || "Empirical evaluation protocol with baseline comparisons."}\n`;
-      if (paper.datasets?.length) {
-        reply += `- **Evaluation Datasets**: ${paper.datasets.join(", ")}\n`;
-      }
-      reply += `\n#### 2. AI Synthesis & Inferences\n`;
-      reply += `The design establishes trade-offs between computational complexity and feature discriminability in ${domain}.`;
-    } else if (lowerQuery.includes("limitation") || lowerQuery.includes("gap") || lowerQuery.includes("weakness")) {
-      reply += `#### 1. Source-Supported Limitations\n`;
-      reply += paper.limitations
-        ? `The authors document: "${paper.limitations}"\n`
-        : `Primary constraints involve parameter sensitivity and sample efficiency under low-resource regimes.\n`;
-      reply += `\n#### 2. AI Synthesis & Potential Research Gap\n`;
-      reply += `**Potential Gap**: Addressing the observed performance variance across heterogeneous sub-populations remains an unverified research direction.`;
-    } else {
-      reply += `#### 1. Source-Supported Overview\n`;
-      reply += `From **${paper.title}** (${paper.venue || "Peer-Reviewed Literature"}):\n`;
-      reply += `> ${paper.abstract ? paper.abstract.slice(0, 350) + "..." : "No abstract text provided."}\n\n`;
-      reply += `#### 2. AI Synthesis & Inferences\n`;
-      reply += `This work provides an empirical foundation within ${domain}, suitable for benchmarking in your project *"${projectTitle}"*.`;
-    }
-
-    return {
-      reply,
-      groundedEvidence: [
-        {
-          paperTitle: paper.title,
-          section: "Abstract & Empirical Summary",
-          excerpt: (paper.abstract || paper.methodology || "").slice(0, 250),
-        },
-      ],
-      sourceSupported: true,
-      contextScope,
-      suggestedActions: calculateSuggestedActions(query),
-    };
-  }
-
-  // Fallback when no papers attached yet
-  const reply = `### Research AI Copilot\n\n**Context Scope**: ${contextScope}\n\n` +
-    `Regarding your inquiry: *"${query}"* in **${projectTitle}** (${domain}):\n\n` +
-    `#### 1. AI Synthesis & Domain Principles\n` +
-    `- In **${domain}**, foundational approaches focus on addressing domain shift, optimizing model capacity, and establishing benchmark validity.\n` +
-    (loadedProject?.researchQuestion ? `- Your project's central research question (*"${loadedProject.researchQuestion}"*) can be formulated into testable hypotheses.\n` : "") +
-    `\n> 💡 **Tip**: Attach papers from your **Research Library** to this project to unlock evidence-grounded literature interrogation, cross-paper comparison matrices, and citations.`;
-
-  return {
-    reply,
-    groundedEvidence: [],
-    sourceSupported: false,
-    contextScope,
-    suggestedActions: calculateSuggestedActions(query),
-  };
-}
-
-function generateOfflineManuscriptFallback(
-  action: ManuscriptAiAction,
-  sectionTitle: string,
-  currentContent: string,
-  papers: any[],
-  notes: any[],
-  projectContext?: any
-): ManuscriptAiAssistResponse {
-  const paperCitations = papers.map((p) => `[${p.authors?.[0] || "Author"} et al., ${p.year || "n.d."}]`);
-  const paperTitles = papers.map((p) => `"${p.title}"`).join(", ");
-
-  let text = "";
-  const suggestions: string[] = [];
-
-  switch (action) {
-    case "draft": {
-      text = `## ${sectionTitle}\n\n`;
-      if (papers.length > 0 || notes.length > 0) {
-        text += `### 1. Conceptual Framework & Background\n\n`;
-        text += `Recent advances documented across current literature demonstrate a critical imperative for rigorous empirical evaluation. As established in ${paperTitles || "the referenced literature"} ${paperCitations.join("; ")}, foundational architectures establish primary benchmarks while highlighting key trade-offs in computational scalability.\n\n`;
-
-        if (notes.some((n) => n.noteType === "hypothesis")) {
-          const hypNotes = notes.filter((n) => n.noteType === "hypothesis");
-          text += `### 2. Research Hypotheses\n\n`;
-          hypNotes.forEach((h) => {
-            text += `- **Hypothesis (${h.title})**: ${h.content}\n`;
-          });
-          text += `\n`;
-        }
-
-        text += `### 3. Methodological Evidence & Synthesis\n\n`;
-        papers.forEach((p, idx) => {
-          text += `Regarding **${p.title}** (${p.year || "n.d."}):\n`;
-          text += `- **Architecture / Method**: ${p.methodology || "Deep learning algorithmic pipeline with multi-scale representations."}\n`;
-          if (p.datasets?.length) text += `- **Evaluation Benchmarks**: Evaluated on ${p.datasets.join(", ")}.\n`;
-          if (p.findings) text += `- **Empirical Findings**: ${p.findings}\n`;
-          if (p.limitations) text += `- **Documented Limitations**: ${p.limitations}\n`;
-          text += `\n`;
-        });
-
-        text += `### 4. Critical Discussion & Study Integration\n\n`;
-        text += `Synthesizing across the selected evidence base indicates that while modern baselines achieve high benchmark scores, unresolved challenges persist regarding domain shift and resource overhead. Our proposed approach directly addresses these documented bottlenecks by integrating structured inductive biases.\n`;
-      } else {
-        text += `### Foundational Overview\n\n`;
-        text += `The study investigates core dynamics within ${projectContext?.domain || "the research domain"}, centering on the central inquiry: "${projectContext?.researchQuestion || "empirical resolution of structural trade-offs"}".\n\n`;
-        text += `*Note: Select specific papers and research notes from the Evidence Panel to ground this draft with verified citations and empirical findings.*`;
-      }
-      break;
-    }
-
-    case "improve": {
-      if (currentContent.trim()) {
-        text = `### Academic Revision (${sectionTitle})\n\n` +
-          currentContent
-            .split("\n\n")
-            .map((para) => `Furthermore, upon systematic examination, ${para.trim().replace(/^\w/, (c) => c.toLowerCase())}`)
-            .join("\n\n") +
-          `\n\n*Note: Syntactic transitions and academic register enhanced for peer review.*`;
-      } else {
-        text = `Section content is currently empty. Use the **Draft from Evidence** action to generate a grounded initial draft based on your selected papers and notes.`;
-      }
-      break;
-    }
-
-    case "rewrite": {
-      text = `## ${sectionTitle} (Rewritten Scholarly Draft)\n\n` +
-        `Empirical evaluation within contemporary academic literature emphasizes the necessity of structured methodological alignment. Specifically, evidence from ${paperTitles || "the investigated studies"} indicates that baseline configurations require rigorous parameterization to prevent premature convergence.\n\n` +
-        `In accordance with our core study objectives, the experimental pipeline was systematically re-architected to optimize fidelity across target benchmarks.`;
-      break;
-    }
-
-    case "expand": {
-      text = (currentContent ? `${currentContent}\n\n` : "") +
-        `### Deepened Methodological & Theoretical Mechanics\n\n` +
-        `To contextualize the aforementioned claims, examining the underlying mechanisms is paramount. Across the investigated literature ${paperCitations.join(", ")}, primary validation rests upon reproducibility and statistical significance. Specifically, when evaluating high-dimensional representations, subtle variations in layer normalization and attention receptive fields significantly alter boundary preservation.\n\n` +
-        `Consequently, expanding beyond standard empirical thresholds reveals that cross-dataset generalization remains sensitive to scanner calibration and data heterogeneity.`;
-      break;
-    }
-
-    case "condense": {
-      text = `### Condensed Synthesis (${sectionTitle})\n\n` +
-        `Cross-examination of ${papers.length} referenced studies indicates a consolidated shift toward hybrid attention backbones. Primary findings confirm superior representation capacity at the expense of quadratic computational overhead, necessitating parameter-efficient optimization for scalable deployment.`;
-      break;
-    }
-
-    case "summarize_evidence": {
-      text = `### Evidence Summary for Section: ${sectionTitle}\n\n`;
-      text += `**Analyzed Sources**: ${papers.length} Papers, ${notes.length} Study Notes.\n\n`;
-      papers.forEach((p, idx) => {
-        text += `**[Paper ${idx + 1}] ${p.title}** (${p.year || "n.d."}):\n`;
-        text += `- Method: ${p.methodology || "Empirical learning model"}\n`;
-        text += `- Benchmark: ${p.datasets?.join(", ") || "Standard public cohorts"}\n`;
-        text += `- Core takeaway: ${p.findings || p.abstract?.slice(0, 160) + "..." || "Peer-reviewed findings."}\n\n`;
-      });
-      notes.forEach((n, idx) => {
-        text += `**[Note ${idx + 1}] (${n.noteType?.toUpperCase()}) "${n.title}"**:\n`;
-        text += `> ${n.content}\n\n`;
-      });
-      break;
-    }
-
-    case "organize_arguments": {
-      text = `### Argument Structure & Logical Blueprint\n\n` +
-        `1. **Premise / Core Problem**: Establish the critical performance bottleneck in current baselines.\n` +
-        `2. **Literature Baseline**: Cite ${paperTitles || "contemporary published literature"} demonstrating existing architectural limits.\n` +
-        `3. **Identified Gap**: Highlight unaddressed limitations reported in the attached studies.\n` +
-        `4. **Working Hypothesis**: Articulate how our proposed design directly resolves the gap.\n` +
-        `5. **Empirical Validation**: Validate claims against standardized benchmarks.\n`;
-      break;
-    }
-
-    case "suggest_missing_evidence": {
-      text = `### Evidence Sufficiency & Gap Audit\n\n` +
-        `- **Control Baselines**: Ensure baseline comparative models are evaluated under identical training budgets.\n` +
-        `- **Ablation Studies**: The section would benefit from explicit ablation rows isolating the impact of individual architectural components.\n` +
-        `- **Statistical Significance**: Include standard deviation or confidence intervals across multiple random seed trials.\n` +
-        (papers.length < 2 ? `- **Literature Expansion**: Consider attaching at least 2 additional literature entries to strengthen peer review credibility.\n` : "");
-      break;
-    }
-
-    case "check_flow": {
-      text = `### Logical Flow Audit\n\n` +
-        `✅ **Introduction to Problem Statement**: Clear progression from clinical/computational challenge to proposed direction.\n` +
-        `⚠️ **Evidence Transition**: Ensure that transitions between disparate benchmark datasets explicitly justify cohort selection.\n` +
-        `✅ **Conclusion Alignment**: The summary directly reinforces the primary research question.`;
-      break;
-    }
-
-    case "unsupported_claims": {
-      text = `### Claim Grounding Verification\n\n` +
-        `- **Supported Claims**: Findings regarding architectural capacity and attention mechanics are directly verified by attached papers ${paperCitations.join(", ") || "[Referenced Literature]"}.\n` +
-        `- **Unverified Claims / Speculation**: Any assertions of "state-of-the-art superiority" must be accompanied by explicit numerical metrics and standard error bounds.\n` +
-        `- **Recommendation**: Anchor speculative claims by linking to specific empirical result tables.`;
-      break;
-    }
-  }
-
-  text += `\n\n---\n*Verified against ${papers.length} attached papers and ${notes.length} project research notes.*`;
-
-  const groundedEvidence: GroundedEvidenceItem[] = [
-    ...papers.map((p) => ({
-      paperTitle: p.title,
-      section: "Methodology & Abstract",
-      excerpt: (p.abstract || p.methodology || "").slice(0, 240) + "...",
-    })),
-    ...notes.map((n) => ({
-      paperTitle: n.title,
-      section: `Note [${n.noteType?.toUpperCase() || "NOTE"}]`,
-      excerpt: (n.content || "").slice(0, 240) + "...",
-    })),
-  ];
-
-  return {
-    generatedText: text,
-    groundedEvidence,
-    sourceSupported: papers.length > 0 || notes.length > 0,
-    action,
-    suggestedAdditions: suggestions,
-  };
-}
 
 

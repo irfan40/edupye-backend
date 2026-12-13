@@ -182,7 +182,7 @@ export const adminEdupyeController = {
           interviewDate: interviewDate ? new Date(interviewDate) : undefined,
           interviewNotes: interviewNotes || "",
         },
-        { new: true, upsert: true }
+        { returnDocument: "after", upsert: true }
       );
 
       res.status(200).json({
@@ -224,7 +224,7 @@ export const adminEdupyeController = {
           verificationNotes: notes || "Tutor approved and issued code",
           verifiedAt: new Date(),
         },
-        { new: true, upsert: true }
+        { returnDocument: "after", upsert: true }
       );
 
       res.status(200).json({
@@ -265,7 +265,7 @@ export const adminEdupyeController = {
           verificationStatus: "rejected",
           verificationNotes: reason || "Application rejected",
         },
-        { new: true, upsert: true }
+        { returnDocument: "after", upsert: true }
       );
 
       res.status(200).json({
@@ -309,7 +309,7 @@ export const adminEdupyeController = {
       await TuitionProviderProfile.findOneAndUpdate(
         { userId: user._id },
         { verificationStatus: status, adminNotes: notes },
-        { new: true }
+        { returnDocument: "after" }
       );
 
       res.status(200).json({

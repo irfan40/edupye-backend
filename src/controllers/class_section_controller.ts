@@ -9,19 +9,43 @@ import {
   getStudentsInClassSection,
   getTeacherClassesWithStudentCount,
   inviteStudentToClass,
+  teacherTeachesClass,
 } from "../services/class_section_service";
 import TeachingContext from "../models/TeachingContext";
-import TeacherProfile from "../models/TeacherProfile";
-import User from "../models/User";
-import { verifySessionToken } from "../utils/token";
+
+/** authenticateTeacher runs on the router; returns the caller's teacher profile or answers 401. */
+const requireTeacher = (req: Request, res: Response) => {
+  if (!req.teacherProfile) {
+    res.status(401).json({ success: false, message: "Teacher authentication required" });
+    return null;
+  }
+  return req.teacherProfile;
+};
+
+/** 404 unless the caller teaches the class (avoids revealing other teachers' classes). */
+const ownsClass = async (req: Request, res: Response, classSectionId: unknown): Promise<boolean> => {
+  const teacher = requireTeacher(req, res);
+  if (!teacher) return false;
+  if (!classSectionId || !mongoose.Types.ObjectId.isValid(String(classSectionId))) {
+    res.status(400).json({ success: false, message: "Invalid class section ID" });
+    return false;
+  }
+  if (!(await teacherTeachesClass(teacher._id, String(classSectionId)))) {
+    res.status(404).json({ success: false, message: "Class section not found" });
+    return false;
+  }
+  return true;
+};
 
 export const createClassSectionController = async (
   req: Request,
   res: Response
 ): Promise<void> => {
   try {
+    const teacherProfile = requireTeacher(req, res);
+    if (!teacherProfile) return;
     const { classLevel, section, board, academicYear, type, name, organizationId, subject } = req.body;
-    if (!classLevel) {
+    if (!classLevel || typeof classLevel !== "string" || !classLevel.trim()) {
       res.status(400).json({ success: false, message: "classLevel is required" });
       return;
     }
@@ -34,31 +58,11 @@ export const createClassSectionController = async (
       type,
       name,
       organizationId,
+      teacherProfileId: teacherProfile._id,
     });
 
-    // Resolve authenticated teacher profile if available
-    let teacherProfile = req.teacherProfile;
-    if (teacherProfile && (!req.user || req.user.userType !== "teacher")) {
-      teacherProfile = undefined;
-    }
-    if (!teacherProfile) {
-      const authHeader = req.headers.authorization;
-      const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.substring(7).trim() : undefined;
-      // Strictly require a signed JWT bearer token (must have 3 dot-separated parts)
-      if (bearerToken && bearerToken.split(".").length === 3) {
-        const payload = verifySessionToken(bearerToken);
-        if (payload?.userId && mongoose.Types.ObjectId.isValid(payload.userId)) {
-          const user = await User.findById(payload.userId);
-          // Strictly verify that the user exists and has a teacher role before resolving TeacherProfile
-          if (user && user.userType === "teacher" && !user.isSuspended && user.status !== "suspended") {
-            teacherProfile = (await TeacherProfile.findOne({ userId: user._id })) || undefined;
-          }
-        }
-      }
-    }
-
-    // Automatically establish canonical TeachingContext for the teacher
-    if (teacherProfile && group) {
+    // Automatically establish canonical TeachingContext for the teacher (this is what makes it "their" class)
+    if (group) {
       const resolvedSubject = (subject as string)?.trim() || "General";
       await TeachingContext.findOneAndUpdate(
         {
@@ -77,7 +81,7 @@ export const createClassSectionController = async (
           academicYear: group.academicYear,
           isArchived: false,
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
     }
 
@@ -97,9 +101,12 @@ export const listClassSectionsController = async (
   res: Response
 ): Promise<void> => {
   try {
+    const teacherProfile = requireTeacher(req, res);
+    if (!teacherProfile) return;
     const { classLevel, section, board, academicYear, type, organizationId } = req.query;
 
     const list = await listClassSections({
+      teacherProfileId: teacherProfile._id,
       classLevel: typeof classLevel === "string" ? classLevel : undefined,
       section: typeof section === "string" ? section : undefined,
       board: typeof board === "string" ? board : undefined,
@@ -124,6 +131,7 @@ export const getClassSectionByIdController = async (
 ): Promise<void> => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    if (!(await ownsClass(req, res, id))) return;
     const group = await getClassSectionById(id);
     if (!group) {
       res.status(404).json({ success: false, message: "Class section not found" });
@@ -146,6 +154,7 @@ export const getClassSectionStudentsController = async (
 ): Promise<void> => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    if (!(await ownsClass(req, res, id))) return;
     const students = await getStudentsInClassSection(id);
 
     res.status(200).json({
@@ -172,6 +181,7 @@ export const enrollStudentController = async (
       });
       return;
     }
+    if (!(await ownsClass(req, res, classSectionId))) return;
 
     const membership = await enrollStudentInClass({
       studentProfileId,
@@ -207,6 +217,7 @@ export const inviteStudentController = async (
       });
       return;
     }
+    if (!(await ownsClass(req, res, classSectionId))) return;
 
     const invitation = await inviteStudentToClass({
       classSectionId,
@@ -240,6 +251,7 @@ export const removeStudentController = async (
       });
       return;
     }
+    if (!(await ownsClass(req, res, classSectionId))) return;
 
     await removeStudentFromClass(studentProfileId, classSectionId);
 

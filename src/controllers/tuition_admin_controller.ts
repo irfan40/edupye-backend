@@ -1,3 +1,5 @@
+import { escapeRegex } from "../utils/regex";
+import { statusForError } from "../utils/http_errors";
 import { Request, Response } from "express";
 import TuitionRequest from "../models/TuitionRequest";
 import User from "../models/User";
@@ -18,7 +20,7 @@ export const getAdminTuitionRequests = async (
     const { status, subject, curriculum, requestType } = req.query;
     const filter: any = {};
     if (status) filter.status = status;
-    if (subject) filter.subject = new RegExp(String(subject), "i");
+    if (subject) filter.subject = new RegExp(escapeRegex(subject), "i");
     if (curriculum) filter.curriculum = curriculum;
     if (requestType) filter.requestType = requestType;
 
@@ -31,7 +33,7 @@ export const getAdminTuitionRequests = async (
 
     res.status(200).json({ success: true, count: requests.length, requests });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(statusForError(error)).json({ success: false, message: error.message });
   }
 };
 
@@ -126,7 +128,7 @@ export const getPricingRules = async (
     const rules = await pricingService.listAllPricingRules();
     res.status(200).json({ success: true, count: rules.length, rules });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(statusForError(error)).json({ success: false, message: error.message });
   }
 };
 
@@ -186,7 +188,7 @@ export const getPayouts = async (
 
     res.status(200).json({ success: true, count: payouts.length, payouts });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(statusForError(error)).json({ success: false, message: error.message });
   }
 };
 
@@ -268,7 +270,7 @@ export const getRecordingsVault = async (
 
     res.status(200).json({ success: true, count: recordings.length, recordings });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(statusForError(error)).json({ success: false, message: error.message });
   }
 };
 
@@ -285,7 +287,7 @@ export const getRecordingDetails = async (
     }
     res.status(200).json({ success: true, recording });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(statusForError(error)).json({ success: false, message: error.message });
   }
 };
 
@@ -298,7 +300,7 @@ export const getSessionChatLogs = async (
     const chats = await complianceService.getSessionChatAuditLogs(sessionId);
     res.status(200).json({ success: true, count: chats.length, chats });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(statusForError(error)).json({ success: false, message: error.message });
   }
 };
 
@@ -314,7 +316,7 @@ export const runRetentionPurge = async (
       results,
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(statusForError(error)).json({ success: false, message: error.message });
   }
 };
 

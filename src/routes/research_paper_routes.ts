@@ -1,5 +1,5 @@
 import { Router } from "express";
-import researchUpload from "../config/research_upload";
+import researchUpload, { verifyResearchUploadContent } from "../config/research_upload";
 import {
   searchPapersController,
   savePaperController,
@@ -83,7 +83,13 @@ import {
   deleteResearchDocumentController,
 } from "../controllers/research_document_controller";
 
+import { authenticateResearcher } from "../middlewares/auth_middleware";
+
 const router = Router();
+
+// Every research endpoint requires a verified researcher session.
+// Controllers resolve identity from req.researcherProfile (never from client headers).
+router.use(authenticateResearcher);
 
 // Academic Literature Discovery
 router.get("/discover", searchPapersController);
@@ -94,7 +100,7 @@ router.get("/papers", getLibraryPapersController);
 router.post("/papers/compare", comparePapersController);
 router.get("/papers/:id", getPaperByIdController);
 router.patch("/papers/:id/star", toggleStarPaperController);
-router.post("/papers/upload", researchUpload.single("file"), uploadPaperPdfController);
+router.post("/papers/upload", researchUpload.single("file"), verifyResearchUploadContent, uploadPaperPdfController);
 router.post("/papers/:id/project", addPaperToProjectController);
 
 // Research Projects
@@ -176,7 +182,7 @@ router.delete("/folders/:id", deleteResearchFolderController);
 
 // User-Specific Research Documents & Uploads
 router.get("/documents", getResearchDocumentsController);
-router.post("/documents/upload", researchUpload.single("file"), uploadResearchDocumentController);
+router.post("/documents/upload", researchUpload.single("file"), verifyResearchUploadContent, uploadResearchDocumentController);
 router.get("/documents/:id", getResearchDocumentByIdController);
 router.patch("/documents/:id", updateResearchDocumentController);
 router.delete("/documents/:id", deleteResearchDocumentController);

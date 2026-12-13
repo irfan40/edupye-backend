@@ -26,16 +26,21 @@ export const searchPapersController = async (req: Request, res: Response): Promi
       data: result,
     });
   } catch (error: any) {
-    res.status(500).json({
+    const status = Number(error?.statusCode) || 503;
+    res.status(status).json({
       success: false,
-      message: error?.message || "Failed to search academic literature",
+      code: error?.code || "SEARCH_UPSTREAM_UNAVAILABLE",
+      message:
+        status === 503
+          ? "Academic search is temporarily unavailable. Please try again shortly."
+          : error?.message || "Failed to search academic literature",
     });
   }
 };
 
 export const savePaperController = async (req: Request, res: Response): Promise<void> => {
   try {
-    const ownerId = (req.headers["x-researcher-id"] as string) || req.body.ownerId;
+    const ownerId = resolveOwnerId(req);
     const paper = await researchPaperService.savePaper(req.body, ownerId);
 
     res.status(201).json({
@@ -53,7 +58,7 @@ export const savePaperController = async (req: Request, res: Response): Promise<
 
 export const getLibraryPapersController = async (req: Request, res: Response): Promise<void> => {
   try {
-    const ownerId = (req.headers["x-researcher-id"] as string) || (req.query.ownerId as string);
+    const ownerId = resolveOwnerId(req);
     const isStarred = req.query.isStarred !== undefined ? req.query.isStarred === "true" : undefined;
     const projectId = req.query.projectId as string | undefined;
     const search = req.query.search as string | undefined;
@@ -80,7 +85,7 @@ export const getLibraryPapersController = async (req: Request, res: Response): P
 export const getPaperByIdController = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
-    const paper = await researchPaperService.getPaperById(id);
+    const paper = await researchPaperService.getPaperById(id, resolveOwnerId(req) ?? "");
 
     if (!paper) {
       res.status(404).json({
@@ -105,7 +110,7 @@ export const getPaperByIdController = async (req: Request, res: Response): Promi
 export const toggleStarPaperController = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
-    const updated = await researchPaperService.toggleStarPaper(id);
+    const updated = await researchPaperService.toggleStarPaper(id, resolveOwnerId(req) ?? "");
 
     res.status(200).json({
       success: true,
@@ -113,7 +118,7 @@ export const toggleStarPaperController = async (req: Request, res: Response): Pr
       data: updated,
     });
   } catch (error: any) {
-    res.status(400).json({
+    res.status(paperErrorStatus(error)).json({
       success: false,
       message: error?.message || "Failed to toggle star on paper",
     });
@@ -131,7 +136,7 @@ export const uploadPaperPdfController = async (req: Request, res: Response): Pro
       return;
     }
 
-    const ownerId = (req.headers["x-researcher-id"] as string) || req.body.ownerId;
+    const ownerId = resolveOwnerId(req);
     const title = req.body.title;
     const venue = req.body.venue;
 
@@ -167,7 +172,7 @@ export const addPaperToProjectController = async (req: Request, res: Response): 
       return;
     }
 
-    const result = await researchPaperService.addPaperToProject(id, projectId);
+    const result = await researchPaperService.addPaperToProject(id, projectId, resolveOwnerId(req) ?? "");
 
     res.status(200).json({
       success: true,
@@ -175,25 +180,27 @@ export const addPaperToProjectController = async (req: Request, res: Response): 
       data: result,
     });
   } catch (error: any) {
-    res.status(400).json({
+    res.status(paperErrorStatus(error)).json({
       success: false,
       message: error?.message || "Failed to attach paper to project",
     });
   }
 };
 
+/** F-13: maps ownership / lookup failures to 403 / 404 instead of a generic 400. */
+const paperErrorStatus = (error: any): number => {
+  const msg = String(error?.message || "");
+  if (/^Unauthorized/i.test(msg)) return 403;
+  if (/not found/i.test(msg)) return 404;
+  return 400;
+};
+
 /**
  * Helper to resolve researcher owner ID from request headers or auth context
  */
 const resolveOwnerId = (req: Request): string | undefined => {
-  return (
-    (req.headers["x-researcher-id"] as string) ||
-    (req.headers["x-researcher-profile-id"] as string) ||
-    (req.headers["x-user-id"] as string) ||
-    (req.query.ownerId as string) ||
-    req.body?.ownerId ||
-    undefined
-  );
+  // Identity comes ONLY from the verified session (authenticateResearcher on the router).
+  return req.researcherProfile?._id?.toString();
 };
 
 export const listProjectsController = async (req: Request, res: Response): Promise<void> => {
@@ -265,7 +272,7 @@ export const removePaperFromProjectController = async (req: Request, res: Respon
     const paperId = Array.isArray(req.params.paperId) ? req.params.paperId[0] : (req.params.paperId as string);
     const ownerId = resolveOwnerId(req);
 
-    const result = await researchPaperService.removePaperFromProject(paperId, id, ownerId);
+    const result = await researchPaperService.removePaperFromProject(paperId, id, ownerId ?? "");
 
     res.status(200).json({
       success: true,
@@ -286,7 +293,7 @@ export const queryResearchAIController = async (req: Request, res: Response): Pr
     const ownerId = resolveOwnerId(req);
     const response = await researchAiService.queryResearchAI({
       ...req.body,
-      researcherId: ownerId || req.body.researcherId,
+      researcherId: ownerId,
     });
 
     res.status(200).json({
@@ -294,9 +301,11 @@ export const queryResearchAIController = async (req: Request, res: Response): Pr
       data: response,
     });
   } catch (error: any) {
-    const statusCode = error?.message?.includes("Unauthorized") ? 403 : 500;
+    const statusCode =
+      error?.statusCode || (error?.message?.includes("Unauthorized") ? 403 : /not found/i.test(error?.message || "") ? 404 : 500);
     res.status(statusCode).json({
       success: false,
+      code: error?.code,
       message: error?.message || "Research AI query execution failed",
     });
   }
@@ -402,7 +411,7 @@ export const comparePapersController = async (req: Request, res: Response): Prom
   try {
     const { paperIds, projectId } = req.body;
     const ownerId = resolveOwnerId(req);
-    const result = await researchPaperService.comparePapers(paperIds, projectId, ownerId);
+    const result = await researchPaperService.comparePapers(paperIds, projectId, ownerId ?? "");
 
     res.status(200).json({
       success: true,

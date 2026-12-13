@@ -1,12 +1,12 @@
 import { Request, Response } from "express";
 import LandingPageContent from "../models/LandingPageContent";
 import SiteContent from "../models/SiteContent";
-import { isSuperAdmin, isAdmin, isTuitionOperationsAdmin } from "../middlewares/admin_module_middleware";
+import { isSuperAdmin, isAdmin } from "../middlewares/admin_module_middleware";
 
 export const DEFAULT_LANDING_CONTENT = {
   announcementBanner: {
-    enabled: true,
-    text: "2026 Academic Term Tuition Mode is now active with SmartBoard live classes.",
+    enabled: false,
+    text: "",
     linkText: "Explore Tuition Mode",
     linkUrl: "/tuition-mode",
   },
@@ -75,34 +75,13 @@ export const DEFAULT_LANDING_CONTENT = {
       description: "Unified campus governance, faculty workloads, fee reconciliation, branch management, and verifiable credential issuance.",
     },
   ],
-  faqs: [
-    {
-      id: "faq-1",
-      question: "What is EduPye Tuition Mode?",
-      answer: "EduPye Tuition Mode provides a distraction-free, scheduled virtual tuition classroom with permanent codes (STU-XXXXXX & TCH-XXXXXX), live interactive SmartBoard, and 1-year compliance replays.",
-    },
-    {
-      id: "faq-2",
-      question: "How does the AI Learning Companion work?",
-      answer: "The AI companion is conditioned strictly on accredited textbooks, official syllabus boundaries, and verified question banks with rigid verification guardrails.",
-    },
-    {
-      id: "faq-3",
-      question: "Can educational institutions connect their existing systems?",
-      answer: "Yes, EduPye supports Single Sign-On (SSO), secure iframe embedding for ERPs, and complete data export for institutional compliance.",
-    },
-    {
-      id: "faq-4",
-      question: "How are live class recordings retained?",
-      answer: "Every live SmartBoard class is automatically processed, indexed with attendee duration logs, and retained for 365 days for student revision.",
-    },
-  ],
+  faqs: [],
   footerContact: {
     tagline: "Empowering learners, educators, and institutions with next-generation unified learning technology.",
     supportEmail: "support@edupye.com",
-    supportPhone: "+91 98765 43210",
-    address: "Cyber City, Technology Corridor, Hyderabad, India",
-    copyrightText: "© 2026 EduPye Inc. All rights reserved.",
+    supportPhone: "",
+    address: "",
+    copyrightText: "",
   },
 };
 
@@ -170,12 +149,9 @@ export const landingCmsController = {
   async updateAdminLandingContent(req: Request, res: Response): Promise<void> {
     try {
       const user = req.user as any;
-      const userRole = (user?.adminRole || user?.role || user?.activeRole || "").toLowerCase();
-      const isAuthorized =
-        isSuperAdmin(userRole) ||
-        isAdmin(userRole) ||
-        isTuitionOperationsAdmin(userRole) ||
-        Boolean(user?.teacherCode);
+      // Defence in depth: the route already requires requireAdminOrSuperAdmin.
+      const userRole = (user?.adminRole || user?.role || "").toLowerCase();
+      const isAuthorized = isSuperAdmin(userRole) || isAdmin(userRole);
 
       if (!isAuthorized) {
         res.status(403).json({

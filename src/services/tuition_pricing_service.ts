@@ -176,7 +176,7 @@ export async function updatePricingRule(
   updateData: Partial<ITuitionPricing>
 ): Promise<ITuitionPricing | null> {
   return await TuitionPricing.findByIdAndUpdate(pricingId, updateData, {
-    new: true,
+    returnDocument: "after",
   });
 }
 

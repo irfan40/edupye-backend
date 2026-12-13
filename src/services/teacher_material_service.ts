@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import mongoose from "mongoose";
 import fs from "fs";
 import path from "path";
@@ -122,9 +123,9 @@ export class TeacherMaterialService {
     if (filter.search && filter.search.trim()) {
       const term = filter.search.trim();
       query.$or = [
-        { title: { $regex: term, $options: "i" } },
-        { description: { $regex: term, $options: "i" } },
-        { originalName: { $regex: term, $options: "i" } },
+        { title: { $regex: escapeRegex(term), $options: "i" } },
+        { description: { $regex: escapeRegex(term), $options: "i" } },
+        { originalName: { $regex: escapeRegex(term), $options: "i" } },
       ];
     }
 
@@ -310,10 +311,10 @@ export class TeacherMaterialService {
     if (filter.search && filter.search.trim()) {
       const term = filter.search.trim();
       const searchOr = [
-        { title: { $regex: term, $options: "i" } },
-        { description: { $regex: term, $options: "i" } },
-        { subject: { $regex: term, $options: "i" } },
-        { teacherName: { $regex: term, $options: "i" } },
+        { title: { $regex: escapeRegex(term), $options: "i" } },
+        { description: { $regex: escapeRegex(term), $options: "i" } },
+        { subject: { $regex: escapeRegex(term), $options: "i" } },
+        { teacherName: { $regex: escapeRegex(term), $options: "i" } },
       ];
       if (query.$or) {
         query.$and = [{ $or: query.$or }, { $or: searchOr }];
@@ -326,6 +327,32 @@ export class TeacherMaterialService {
     return TeacherMaterial.find(query)
       .populate("classSectionId", "name classLevel section board")
       .sort({ publishedAt: -1, createdAt: -1 });
+  }
+
+  /**
+   * F-10: true when the material is published and in the student's audience (same rules as the
+   * published list: "all", one of the student's class sections, or the student's class level).
+   */
+  static async isVisibleToStudent(
+    materialId: string,
+    studentProfile: IStudentProfile
+  ): Promise<boolean> {
+    if (!mongoose.Types.ObjectId.isValid(materialId)) return false;
+    const sectionIds = await getStudentClassSectionIds(studentProfile._id);
+    if (studentProfile.classSectionId) {
+      sectionIds.push(new mongoose.Types.ObjectId(studentProfile.classSectionId.toString()));
+    }
+    const or: any[] = [{ targetAudience: "all" }];
+    if (sectionIds.length > 0) {
+      or.push({ targetAudience: "class_section", classSectionId: { $in: sectionIds } });
+    }
+    const studentClass =
+      studentProfile.schoolDetails?.classLevel || studentProfile.education?.classLevel;
+    if (studentClass) {
+      or.push({ classLevel: studentClass }, { classLevel: "All Classes" });
+    }
+    const hit = await TeacherMaterial.exists({ _id: materialId, status: "published", $or: or });
+    return Boolean(hit);
   }
 
   /**

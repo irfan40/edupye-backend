@@ -54,12 +54,15 @@ const allowedExtensions = new Set([
 const fileFilter: multer.Options["fileFilter"] = (req, file, cb) => {
   const extension = path.extname(file.originalname).toLowerCase();
 
-  if (!allowedMimeTypes.has(file.mimetype) && !allowedExtensions.has(extension)) {
-    cb(
-      new Error(
-        "Unsupported file type. Allowed formats: PDF, Slides (PPTX/PPT), Word (DOCX/DOC), Text (TXT/MD), and Images (PNG/JPG/WEBP)."
-      )
+  // F-14/F-20: the extension must be allowed (a declared MIME type alone is not trusted) and a
+  // rejected type is a 400, not a server error.
+  const mimeOk = allowedMimeTypes.has(file.mimetype) || file.mimetype === "application/octet-stream";
+  if (!allowedExtensions.has(extension) || !mimeOk) {
+    const err: any = new Error(
+      "Unsupported file type. Allowed formats: PDF, Slides (PPTX/PPT), Word (DOCX/DOC), Text (TXT/MD), and Images (PNG/JPG/WEBP)."
     );
+    err.statusCode = 400;
+    cb(err);
     return;
   }
 

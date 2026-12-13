@@ -248,7 +248,7 @@ export const updateStudent = async (
       studentProfileId,
       { $set: studentUpdate },
       {
-        new: true,
+        returnDocument: "after",
         runValidators: true,
       }
     );
@@ -260,7 +260,7 @@ export const updateStudent = async (
       studentProfile.userId,
       { $set: { language: data.language } },
       {
-        new: true,
+        returnDocument: "after",
         runValidators: true,
       }
     );

@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import mongoose from "mongoose";
 import Assignment, {
   IAssignment,
@@ -191,8 +192,8 @@ export async function verifyTeacherClassSectionAccess(
 
   const matchingContext = await TeachingContext.findOne({
     teacherId: teacherProfileId,
-    classLevel: new RegExp(`^${section.classLevel.trim()}$`, "i"),
-    section: new RegExp(`^${section.section.trim()}$`, "i"),
+    classLevel: new RegExp(`^${escapeRegex(section.classLevel.trim())}$`, "i"),
+    section: new RegExp(`^${escapeRegex(section.section.trim())}$`, "i"),
     isArchived: false,
   });
 
@@ -437,13 +438,13 @@ export class AssignmentService {
       query.type = filters.type;
     }
     if (filters?.subject) {
-      query.subject = new RegExp(filters.subject.trim(), "i");
+      query.subject = new RegExp(escapeRegex(filters.subject.trim()), "i");
     }
     if (filters?.search) {
       query.$or = [
-        { title: new RegExp(filters.search.trim(), "i") },
-        { description: new RegExp(filters.search.trim(), "i") },
-        { subject: new RegExp(filters.search.trim(), "i") },
+        { title: new RegExp(escapeRegex(filters.search.trim()), "i") },
+        { description: new RegExp(escapeRegex(filters.search.trim()), "i") },
+        { subject: new RegExp(escapeRegex(filters.search.trim()), "i") },
       ];
     }
 
@@ -942,14 +943,14 @@ export class AssignmentService {
       assignmentQuery.type = filters.type;
     }
     if (filters?.subject) {
-      assignmentQuery.subject = new RegExp(filters.subject.trim(), "i");
+      assignmentQuery.subject = new RegExp(escapeRegex(filters.subject.trim()), "i");
     }
     if (filters?.search) {
       assignmentQuery.$and = [
         {
           $or: [
-            { title: new RegExp(filters.search.trim(), "i") },
-            { description: new RegExp(filters.search.trim(), "i") },
+            { title: new RegExp(escapeRegex(filters.search.trim()), "i") },
+            { description: new RegExp(escapeRegex(filters.search.trim()), "i") },
           ],
         },
       ];

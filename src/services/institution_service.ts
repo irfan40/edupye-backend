@@ -10,6 +10,8 @@ import InstitutionMembership, {
   MembershipStatus,
 } from "../models/InstitutionMembership";
 import User, { IUser } from "../models/User";
+import { isValidEmail } from "../utils/email";
+import InstitutionInvitation, { IInstitutionInvitation } from "../models/InstitutionInvitation";
 
 export interface CreateInstitutionInput {
   name: string;
@@ -159,7 +161,8 @@ export async function createInstitution(
     website: input.website?.trim(),
     address: input.address || {},
     owner: new mongoose.Types.ObjectId(ownerId),
-    status: "active",
+    // D5: new organisations wait for approval by the EduPye admin application.
+    status: "pending",
     settings: input.settings || {
       allowMemberInvites: true,
       defaultBatchNaming: input.institutionType === "company" ? "Training Cohort" : "Batch",
@@ -353,9 +356,51 @@ export async function getInstitutionMembers(
     });
   }
 
+  // F-16: invitations for people without an account yet are listed as "invited" rows.
+  let pendingRows: any[] = [];
+  const wantsInvited = !filter.status || filter.status === "all" || filter.status === "invited";
+  if (wantsInvited) {
+    const invQuery: Record<string, any> = {
+      institutionId: new mongoose.Types.ObjectId(institutionId),
+      status: "pending",
+    };
+    if (filter.role && filter.role !== "all") invQuery.role = filter.role;
+    const invitations = await InstitutionInvitation.find(invQuery).sort({ createdAt: -1 });
+    pendingRows = invitations.map(invitationAsMember);
+    if (filter.search && filter.search.trim()) {
+      const s = filter.search.toLowerCase().trim();
+      pendingRows = pendingRows.filter((r) =>
+        [r.userId?.email, r.userId?.name, r.title, r.department, r.team].some((v) => v?.toLowerCase().includes(s))
+      );
+    }
+  }
+
+  const all = [...filtered, ...pendingRows];
   return {
-    members: filtered,
-    total: filtered.length,
+    members: all,
+    total: all.length,
+  };
+}
+
+/** F-16: shapes a pending invitation like a membership row so existing member screens can show it. */
+function invitationAsMember(inv: IInstitutionInvitation) {
+  return {
+    _id: inv._id,
+    institutionId: inv.institutionId,
+    userId: { _id: null, email: inv.email, name: inv.name || inv.email.split("@")[0] },
+    role: inv.role,
+    status: "invited" as const,
+    title: inv.title,
+    department: inv.department,
+    team: inv.team,
+    permissions: inv.permissions,
+    linkedLearners: [],
+    invitationCode: inv.invitationCode,
+    notes: inv.notes,
+    invitedBy: inv.invitedBy,
+    pendingSignup: true,
+    createdAt: inv.createdAt,
+    updatedAt: inv.updatedAt,
   };
 }
 
@@ -468,19 +513,47 @@ export async function addOrInviteMember(
     throw error;
   }
 
-  // 2. Locate or provision EduPye user account
-  let targetUser = await User.findOne({ email: normalizedEmail });
-  if (!targetUser) {
-    let resolvedUserType: any = "student";
-    if (input.role === "trainer") resolvedUserType = "teacher";
-    else if (input.role === "admin" || input.role === "subadmin") resolvedUserType = "institution";
-    else if (input.role === "parent") resolvedUserType = "personal";
+  if (!isValidEmail(normalizedEmail)) {
+    const error: any = new Error("Please enter a valid e-mail address.");
+    error.statusCode = 400;
+    throw error;
+  }
 
-    targetUser = await User.create({
+  // 2. Locate the EduPye account. F-16: no account is created for an unknown address — an
+  //    invitation is stored instead and becomes a membership when the person signs up and accepts it.
+  const targetUser = await User.findOne({ email: normalizedEmail });
+  if (!targetUser) {
+    const pending = await InstitutionInvitation.findOne({
+      institutionId: instObjectId,
       email: normalizedEmail,
-      name: input.name?.trim() || normalizedEmail.split("@")[0],
-      userType: resolvedUserType,
+      status: "pending",
     });
+    if (pending) {
+      const error: any = new Error("An invitation has already been sent to this e-mail address.");
+      error.statusCode = 409;
+      throw error;
+    }
+    const invitation = await InstitutionInvitation.create({
+      institutionId: instObjectId,
+      email: normalizedEmail,
+      name: input.name?.trim() || undefined,
+      role: input.role || "trainee",
+      title: input.title?.trim(),
+      department: input.department?.trim(),
+      team: input.team?.trim(),
+      managerId: input.managerId && mongoose.isValidObjectId(input.managerId)
+        ? new mongoose.Types.ObjectId(input.managerId)
+        : undefined,
+      permissions: input.role === "subadmin" && Array.isArray(input.permissions) ? input.permissions : [],
+      linkedLearners:
+        input.role === "parent" && Array.isArray(input.linkedLearners)
+          ? input.linkedLearners.filter((id) => mongoose.isValidObjectId(id)).map((id) => new mongoose.Types.ObjectId(id))
+          : [],
+      notes: input.notes?.trim(),
+      invitationCode: generateInvitationCode(),
+      invitedBy: new mongoose.Types.ObjectId(actorId),
+    });
+    return invitationAsMember(invitation) as any;
   }
 
   // 3. Check for existing membership (Duplicate prevention)
@@ -496,7 +569,8 @@ export async function addOrInviteMember(
   }
 
   const invitationCode = generateInvitationCode();
-  const initialStatus = input.status || "active";
+  // F-16: members always join by accepting their invitation; an admin cannot add someone as active.
+  const initialStatus = "invited";
 
   // 4. Create membership
   const membership = await InstitutionMembership.create({
@@ -523,7 +597,7 @@ export async function addOrInviteMember(
     invitationCode,
     notes: input.notes?.trim(),
     invitedBy: new mongoose.Types.ObjectId(actorId),
-    joinedAt: initialStatus === "active" ? new Date() : undefined,
+    joinedAt: undefined,
   });
 
   await membership.populate<{ userId: IUser }>("userId", "name email userType");
@@ -625,6 +699,12 @@ export async function updateMemberRole(
     }
   }
 
+  if (input.status === "active" && membership.status === "invited") {
+    const error: any = new Error("Invited members become active by accepting their invitation.");
+    error.statusCode = 409;
+    throw error;
+  }
+
   if (input.role !== undefined) membership.role = input.role;
   if (input.status !== undefined) {
     membership.status = input.status;
@@ -670,6 +750,18 @@ export async function removeMember(
   });
 
   if (!membership) {
+    // F-16: the id may be a pending invitation for someone without an account.
+    const invitation = await InstitutionInvitation.findOne({
+      _id: new mongoose.Types.ObjectId(memberId),
+      institutionId: new mongoose.Types.ObjectId(institutionId),
+      status: "pending",
+    });
+    if (invitation) {
+      if (actorId) await assertCanManageMembers(institutionId, actorId, invitation.role);
+      invitation.status = "revoked";
+      await invitation.save();
+      return { success: true, message: "Invitation revoked." };
+    }
     const error: any = new Error("Membership not found.");
     error.statusCode = 404;
     throw error;
@@ -736,9 +828,35 @@ export async function getInvitationInfoByCode(invitationCode: string) {
     .populate<{ invitedBy: IUser }>("invitedBy", "name email");
 
   if (!membership || !membership.institutionId) {
-    const error: any = new Error("Invalid or expired invitation code.");
-    error.statusCode = 404;
-    throw error;
+    const invitation = await InstitutionInvitation.findOne({ invitationCode: cleanCode, status: "pending" })
+      .populate<{ institutionId: IInstitution }>("institutionId")
+      .populate<{ invitedBy: IUser }>("invitedBy", "name");
+    if (!invitation || !invitation.institutionId) {
+      const error: any = new Error("Invalid or expired invitation code.");
+      error.statusCode = 404;
+      throw error;
+    }
+    const inst = invitation.institutionId as any;
+    return {
+      code: cleanCode,
+      invitationCode: cleanCode,
+      status: "invited",
+      role: invitation.role,
+      title: invitation.title,
+      department: invitation.department,
+      invitedEmail: maskEmail(invitation.email),
+      requiresSignup: true,
+      invitedUser: { name: invitation.name, email: maskEmail(invitation.email) },
+      institution: {
+        _id: inst._id,
+        name: inst.name,
+        slug: inst.slug,
+        institutionType: inst.institutionType,
+        logo: inst.logo,
+        description: inst.description,
+      },
+      invitedBy: invitation.invitedBy ? { name: (invitation.invitedBy as any).name } : undefined,
+    };
   }
 
   return {
@@ -748,11 +866,11 @@ export async function getInvitationInfoByCode(invitationCode: string) {
     role: membership.role,
     title: membership.title,
     department: membership.department,
-    invitedEmail: (membership.userId as any)?.email,
+    // This endpoint is public: only a masked address is shown, enough for the invitee to recognise it.
+    invitedEmail: maskEmail((membership.userId as any)?.email),
     invitedUser: {
-      _id: (membership.userId as any)?._id,
       name: (membership.userId as any)?.name,
-      email: (membership.userId as any)?.email,
+      email: maskEmail((membership.userId as any)?.email),
     },
     institution: {
       _id: membership.institutionId._id,
@@ -762,9 +880,7 @@ export async function getInvitationInfoByCode(invitationCode: string) {
       logo: membership.institutionId.logo,
       description: membership.institutionId.description,
     },
-    invitedBy: membership.invitedBy
-      ? { name: (membership.invitedBy as any).name, email: (membership.invitedBy as any).email }
-      : undefined,
+    invitedBy: membership.invitedBy ? { name: (membership.invitedBy as any).name } : undefined,
   };
 }
 
@@ -781,8 +897,13 @@ export async function acceptInvitation(
   });
 
   if (!membership) {
-    const error: any = new Error("Invalid or expired invitation code.");
-    error.statusCode = 404;
+    return acceptSignupInvitation(cleanCode, userId);
+  }
+
+  const invitingInstitution = await Institution.findById(membership.institutionId).select("status").lean();
+  if (!invitingInstitution || invitingInstitution.status !== "active") {
+    const error: any = new Error("This organisation is awaiting approval. Invitations can be accepted once it is approved.");
+    error.statusCode = 403;
     throw error;
   }
 
@@ -797,7 +918,13 @@ export async function acceptInvitation(
   const currentUser = await User.findById(userId);
   const invitedUser = await User.findById(membership.userId);
 
-  // If the user's email matches the invited user's email, associate properly
+  if (!currentUser) {
+    const error: any = new Error("Please sign in to accept this invitation.");
+    error.statusCode = 401;
+    throw error;
+  }
+
+  // F-16: only the invited person can accept (the code alone is not enough).
   if (currentUser && invitedUser) {
     if (currentUser.email.toLowerCase() !== invitedUser.email.toLowerCase()) {
       const error: any = new Error(
@@ -821,6 +948,104 @@ export async function acceptInvitation(
     message: "Successfully joined the institution!",
     membership,
   };
+}
+
+/** F-16: accepts an invitation issued to an e-mail that had no account; creates the membership now. */
+async function acceptSignupInvitation(code: string, userId: string) {
+  const invitation = await InstitutionInvitation.findOne({ invitationCode: code, status: "pending" });
+  if (!invitation) {
+    const error: any = new Error("Invalid or expired invitation code.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const inst = await Institution.findById(invitation.institutionId).select("status").lean();
+  if (!inst || inst.status !== "active") {
+    const error: any = new Error("This organisation is awaiting approval. Invitations can be accepted once it is approved.");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const currentUser = await User.findById(userId);
+  if (!currentUser) {
+    const error: any = new Error("Please sign in to accept this invitation.");
+    error.statusCode = 401;
+    throw error;
+  }
+  if ((currentUser.email || "").toLowerCase() !== invitation.email) {
+    const error: any = new Error(
+      `This invitation was issued for ${maskEmail(invitation.email)}. You are currently logged in as ${currentUser.email}.`
+    );
+    error.statusCode = 403;
+    throw error;
+  }
+
+  let membership = await InstitutionMembership.findOne({
+    institutionId: invitation.institutionId,
+    userId: currentUser._id,
+  });
+  if (!membership) {
+    membership = await InstitutionMembership.create({
+      institutionId: invitation.institutionId,
+      userId: currentUser._id,
+      role: invitation.role,
+      status: "active",
+      title:
+        invitation.title ||
+        (invitation.role === "trainer" ? "Instructor" : invitation.role === "parent" ? "Parent / Guardian" : "Trainee"),
+      department: invitation.department,
+      team: invitation.team,
+      managerId: invitation.managerId,
+      permissions: invitation.permissions,
+      linkedLearners: invitation.linkedLearners,
+      notes: invitation.notes,
+      invitedBy: invitation.invitedBy,
+      joinedAt: new Date(),
+    });
+  } else if (membership.status === "invited") {
+    membership.status = "active";
+    membership.joinedAt = new Date();
+    membership.invitationCode = undefined;
+    await membership.save();
+  }
+
+  invitation.status = "accepted";
+  invitation.acceptedBy = currentUser._id as any;
+  invitation.acceptedAt = new Date();
+  await invitation.save();
+
+  await membership.populate<{ userId: IUser }>("userId", "name email userType");
+  return { success: true, message: "Successfully joined the institution!", membership };
+}
+
+/** Shows enough of an address to recognise it (j***@example.com) without disclosing it. */
+function maskEmail(email?: string): string | undefined {
+  if (!email) return email;
+  const [local, domain] = email.split("@");
+  if (!domain) return "***";
+  return `${local.slice(0, 1)}***@${domain}`;
+}
+
+/** Same rules as adding a member: an active admin, or a sub-admin with member permissions (not for admin roles). */
+async function assertCanManageMembers(institutionId: string, actorId: string, targetRole?: string) {
+  const actor = await InstitutionMembership.findOne({
+    institutionId: new mongoose.Types.ObjectId(institutionId),
+    userId: new mongoose.Types.ObjectId(actorId),
+    status: "active",
+  });
+  const fail = (msg: string) => {
+    const error: any = new Error(msg);
+    error.statusCode = 403;
+    throw error;
+  };
+  if (!actor) return fail("Forbidden: Active membership required.");
+  if (actor.role === "admin") return;
+  if (actor.role !== "subadmin") return fail("Forbidden: Only Administrators can manage members.");
+  const perms = Array.isArray(actor.permissions) ? actor.permissions : [];
+  if (!["manage_members", "manage_employees", "invite_members", "invite_employees"].some((p) => perms.includes(p))) {
+    return fail("Forbidden: Sub-Admin lacks permission to manage members.");
+  }
+  if (targetRole === "admin") fail("Forbidden: Sub-Admins cannot modify Admin invitations.");
 }
 
 /**

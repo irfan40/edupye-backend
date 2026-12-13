@@ -1,4 +1,6 @@
 import { Request, Response } from "express";
+import { changeOwnPassword } from "../services/auth_service";
+import { recordAudit } from "../services/audit_service";
 import mongoose from "mongoose";
 import {
   createTeacherProfile,
@@ -96,6 +98,15 @@ export const getTeacherByEmailController = async (
       return;
     }
 
+
+    // S-23: lookups by email return only the caller's own record (no enumeration of other users)
+    if (String(email).trim().toLowerCase() !== String(req.user?.email || "").trim().toLowerCase()) {
+      res.status(403).json({
+        success: false,
+        message: "Forbidden: You can only look up your own profile.",
+      });
+      return;
+    }
     const profile = await getTeacherByEmail(email);
     res.status(200).json({
       success: true,
@@ -221,10 +232,22 @@ export const updateTeacherPasswordController = async (
       return;
     }
 
-    await updateTeacherPassword(id, password.trim());
+    // A teacher changing their own password must confirm the current one (same rule as
+    // POST /api/auth/change-password). Admins resetting someone else's password do not.
+    const isOwnProfile = req.teacherProfile?._id.toString() === id;
+    const { token } = isOwnProfile
+      ? await changeOwnPassword(String(req.user!._id), req.body?.currentPassword, password)
+      : await updateTeacherPassword(id, password);
+    void recordAudit({
+      action: isOwnProfile ? "auth.password_changed" : "admin.teacher_password_reset",
+      target: { type: "TeacherProfile", id },
+      details: { via: "teacher_profile" },
+      req,
+    });
     res.status(200).json({
       success: true,
-      message: "Password updated successfully",
+      message: "Password updated. You have been signed out on other devices.",
+      token,
     });
   } catch (error) {
     const message =

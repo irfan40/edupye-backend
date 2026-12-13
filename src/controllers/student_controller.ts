@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { statusForError } from "../utils/http_errors";
 import mongoose from "mongoose";
 import {
   createStudent,
@@ -190,6 +191,15 @@ export const getStudentByEmailController = async (
       return;
     }
 
+
+    // S-23: lookups by email return only the caller's own record (no enumeration of other users)
+    if (String(email).trim().toLowerCase() !== String(req.user?.email || "").trim().toLowerCase()) {
+      res.status(403).json({
+        success: false,
+        message: "Forbidden: You can only look up your own profile.",
+      });
+      return;
+    }
     const student = await getStudentByEmail(email);
 
     res.status(200).json({
@@ -455,7 +465,7 @@ export const recordStudySessionController = async (
     });
   } catch (error: any) {
     console.error("recordStudySessionController error:", error);
-    res.status(500).json({
+    res.status(statusForError(error)).json({
       success: false,
       message: error?.message || "Failed to record study session",
     });

@@ -33,6 +33,39 @@ export class GeminiServiceError extends Error {
 }
 
 /**
+ * F-12: thrown when an AI answer cannot be produced (no key configured, quota exhausted, provider down).
+ * Controllers return it as-is so clients show an honest error instead of generated filler.
+ */
+export class AIUnavailableError extends Error {
+  public readonly statusCode: number;
+  public readonly code: string;
+
+  constructor(message: string, statusCode = 503, code = "AI_UNAVAILABLE") {
+    super(message);
+    this.name = "AIUnavailableError";
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export const AI_NOT_CONFIGURED_MESSAGE =
+  "The AI assistant is not configured on this server. Please try again later or contact support.";
+
+/** Converts a provider failure into an AIUnavailableError with a safe message (no key material). */
+export function aiUnavailableFrom(err: any): AIUnavailableError {
+  if (err instanceof AIUnavailableError) return err;
+  const classified = classifyGeminiError(err);
+  if (classified.kind === "QUOTA_EXHAUSTED") {
+    return new AIUnavailableError(
+      "The AI usage limit has been reached. Please try again later.",
+      429,
+      "AI_QUOTA_EXCEEDED"
+    );
+  }
+  return new AIUnavailableError("The AI service is temporarily unavailable. Please try again later.");
+}
+
+/**
  * Returns the currently active GEMINI_API_KEY without exposing it.
  */
 export function getGeminiApiKey(): string {

@@ -5,6 +5,7 @@ import StudentProfile, { IStudentProfile } from "../models/StudentProfile";
 import TeachingContext from "../models/TeachingContext";
 import ClassInvitation from "../models/ClassInvitation";
 import { getStudentByEmail } from "./student_service";
+import { escapeRegex } from "../utils/regex";
 
 export interface CreateClassSectionData {
   organizationId?: string | mongoose.Types.ObjectId;
@@ -14,9 +15,13 @@ export interface CreateClassSectionData {
   board?: string;
   academicYear?: string;
   type?: AcademicGroupType;
+  /** Teacher creating the class. A class without an organisation is reused only from this teacher's own classes. */
+  teacherProfileId?: string | mongoose.Types.ObjectId;
 }
 
 export interface ListClassSectionFilters {
+  /** Restrict to classes this teacher teaches (has a TeachingContext for). */
+  teacherProfileId?: string | mongoose.Types.ObjectId;
   organizationId?: string;
   classLevel?: string;
   section?: string;
@@ -24,6 +29,44 @@ export interface ListClassSectionFilters {
   academicYear?: string;
   type?: AcademicGroupType;
   isActive?: boolean;
+}
+
+/** True when the teacher has a TeachingContext for the class section (i.e. teaches it). */
+export async function teacherTeachesClass(
+  teacherProfileId: string | mongoose.Types.ObjectId,
+  classSectionId: string | mongoose.Types.ObjectId
+): Promise<boolean> {
+  if (!mongoose.Types.ObjectId.isValid(String(classSectionId))) return false;
+  const context = await TeachingContext.exists({
+    teacherId: new mongoose.Types.ObjectId(String(teacherProfileId)),
+    classSectionId: new mongoose.Types.ObjectId(String(classSectionId)),
+  });
+  return !!context;
+}
+
+/** Class sections the teacher teaches (any TeachingContext, archived included). */
+export async function teacherClassSectionIds(
+  teacherProfileId: string | mongoose.Types.ObjectId
+): Promise<mongoose.Types.ObjectId[]> {
+  return TeachingContext.find({ teacherId: new mongoose.Types.ObjectId(String(teacherProfileId)) }).distinct("classSectionId");
+}
+
+/**
+ * A teacher may attach a teaching context to an existing class section only if they already teach it
+ * or no other teacher does (an unclaimed class). Prevents joining another teacher's class by id.
+ */
+export async function assertTeacherCanUseClass(
+  teacherProfileId: string | mongoose.Types.ObjectId,
+  classSectionId: string | mongoose.Types.ObjectId
+): Promise<void> {
+  if (await teacherTeachesClass(teacherProfileId, classSectionId)) return;
+  const claimedByOther = await TeachingContext.exists({
+    classSectionId: new mongoose.Types.ObjectId(String(classSectionId)),
+    teacherId: { $ne: new mongoose.Types.ObjectId(String(teacherProfileId)) },
+  });
+  if (claimedByOther) {
+    throw new Error("Unauthorized: this class section belongs to another teacher");
+  }
 }
 
 /**
@@ -53,13 +96,18 @@ export async function createClassSection(data: CreateClassSectionData): Promise<
     ? new mongoose.Types.ObjectId(data.organizationId.toString())
     : undefined;
 
-  const existing = await ClassSection.findOne({
-    organizationId: orgId,
-    classLevel,
-    section,
-    academicYear,
-    isActive: true,
-  });
+  // A class without an organisation belongs to the teacher who created it: only that teacher's own
+  // classes are reused, never another teacher's class that happens to have the same name.
+  const existing = orgId || data.teacherProfileId
+    ? await ClassSection.findOne({
+        organizationId: orgId,
+        classLevel,
+        section,
+        academicYear,
+        isActive: true,
+        ...(orgId ? {} : { _id: { $in: await teacherClassSectionIds(data.teacherProfileId!) } }),
+      })
+    : null;
 
   if (existing) {
     return existing;
@@ -92,10 +140,14 @@ export async function findOrCreateClassSection(data: CreateClassSectionData): Pr
     ? new mongoose.Types.ObjectId(data.organizationId.toString())
     : undefined;
 
+  if (!orgId && !data.teacherProfileId) {
+    return createClassSection(data);
+  }
+
   const existing = await ClassSection.findOne({
-    classLevel: new RegExp(`^${classLevel}$`, "i"),
-    section: new RegExp(`^${section}$`, "i"),
-    ...(orgId ? { organizationId: orgId } : {}),
+    classLevel: new RegExp(`^${escapeRegex(classLevel)}$`, "i"),
+    section: new RegExp(`^${escapeRegex(section)}$`, "i"),
+    ...(orgId ? { organizationId: orgId } : { _id: { $in: await teacherClassSectionIds(data.teacherProfileId!) } }),
     isActive: true,
   });
 
@@ -118,20 +170,24 @@ export async function listClassSections(filters: ListClassSectionFilters = {}): 
     query.isActive = true;
   }
 
+  if (filters.teacherProfileId) {
+    query._id = { $in: await teacherClassSectionIds(filters.teacherProfileId) };
+  }
+
   if (filters.organizationId && mongoose.Types.ObjectId.isValid(filters.organizationId)) {
     query.organizationId = new mongoose.Types.ObjectId(filters.organizationId);
   }
 
   if (filters.classLevel) {
-    query.classLevel = new RegExp(`^${filters.classLevel.trim()}$`, "i");
+    query.classLevel = new RegExp(`^${escapeRegex(filters.classLevel.trim())}$`, "i");
   }
 
   if (filters.section) {
-    query.section = new RegExp(`^${filters.section.trim()}$`, "i");
+    query.section = new RegExp(`^${escapeRegex(filters.section.trim())}$`, "i");
   }
 
   if (filters.board) {
-    query.board = new RegExp(`^${filters.board.trim()}$`, "i");
+    query.board = new RegExp(`^${escapeRegex(filters.board.trim())}$`, "i");
   }
 
   if (filters.academicYear) {
@@ -410,6 +466,7 @@ export async function getTeacherClassesWithStudentCount(
         board: ctx.curriculumBoard || "CBSE",
         academicYear: ctx.academicYear || "2026-2027",
         type: ctx.contextType === "tuition" ? "tuition" : "institution",
+        teacherProfileId: ctx.teacherId,
       });
 
       // Link it back to the teaching context for fast indexing

@@ -1,3 +1,5 @@
+import { getPasswordPolicyError, generatePolicyPassword } from "../utils/password";
+import { escapeRegex } from "../utils/regex";
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
@@ -93,7 +95,7 @@ export const adminUserController = {
 
       if (search && typeof search === "string" && search.trim()) {
         const q = search.trim();
-        const searchRegex = new RegExp(q, "i");
+        const searchRegex = new RegExp(escapeRegex(q), "i");
         const searchFilter = {
           $or: [
             { username: searchRegex },
@@ -283,10 +285,11 @@ export const adminUserController = {
         return;
       }
 
-      if (password.length < 6) {
+      const initialPasswordError = getPasswordPolicyError(password);
+      if (initialPasswordError) {
         res.status(400).json({
           success: false,
-          message: "Initial password must be at least 6 characters long.",
+          message: `Initial password: ${initialPasswordError}`,
         });
         return;
       }
@@ -575,18 +578,15 @@ export const adminUserController = {
       let isGenerated = false;
 
       if (!passwordToSet || !passwordToSet.trim()) {
-        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%";
-        passwordToSet = Array.from(
-          { length: 12 },
-          () => chars[Math.floor(Math.random() * chars.length)]
-        ).join("");
+        passwordToSet = generatePolicyPassword();
         isGenerated = true;
       }
 
-      if (passwordToSet.length < 6) {
+      const resetPasswordError = getPasswordPolicyError(passwordToSet);
+      if (resetPasswordError) {
         res.status(400).json({
           success: false,
-          message: "Password must be at least 6 characters long.",
+          message: resetPasswordError,
         });
         return;
       }
@@ -647,7 +647,8 @@ export const adminUserController = {
 
       if (
         targetUser._id.toString() === currentUser._id.toString() ||
-        targetUser.username === currentUser.username
+        // Compare usernames only when both are set (undefined === undefined would block everyone).
+        Boolean(targetUser.username && targetUser.username === currentUser.username)
       ) {
         res.status(400).json({
           success: false,
@@ -726,7 +727,8 @@ export const adminUserController = {
 
       if (
         targetUser._id.toString() === currentUser._id.toString() ||
-        targetUser.username === currentUser.username
+        // Compare usernames only when both are set (undefined === undefined would block everyone).
+        Boolean(targetUser.username && targetUser.username === currentUser.username)
       ) {
         res.status(400).json({
           success: false,

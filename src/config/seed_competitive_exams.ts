@@ -1,3 +1,4 @@
+import "./script_guard"; // refuses to run against a non-local DB
 import dotenv from "dotenv";
 import connectDB from "./db";
 import Exam, { IExam } from "../models/Exam";
@@ -598,7 +599,7 @@ export const seedCompetitiveCatalog = async (): Promise<void> => {
   for (const ex of competitiveExamsCatalog) {
     await Exam.findOneAndUpdate({ code: ex.code }, ex, {
       upsert: true,
-      new: true,
+      returnDocument: "after",
       setDefaultsOnInsert: true,
     });
     console.log(`- Upserted Exam: [${ex.code}] ${ex.name}`);
@@ -616,7 +617,7 @@ export const seedCompetitiveCatalog = async (): Promise<void> => {
       pyq,
       {
         upsert: true,
-        new: true,
+        returnDocument: "after",
         setDefaultsOnInsert: true,
       }
     );
@@ -633,7 +634,7 @@ export const seedCompetitiveCatalog = async (): Promise<void> => {
       aiQ,
       {
         upsert: true,
-        new: true,
+        returnDocument: "after",
         setDefaultsOnInsert: true,
       }
     );

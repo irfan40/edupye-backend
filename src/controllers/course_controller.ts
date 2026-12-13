@@ -1,4 +1,7 @@
 import { Request, Response } from "express";
+import path from "path";
+import fs from "fs";
+import { verifyFileContentSignature } from "../config/assignment_upload";
 import {
   createCourse,
   getProviderCourses,
@@ -65,7 +68,12 @@ export const getProviderCoursesController = async (req: Request, res: Response):
 
 export const getMarketplaceCoursesController = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { search, category, level, minPrice, maxPrice, sort } = req.query;
+    const { search, category, level, minPrice, maxPrice, sort, page, limit } = req.query;
+    const num = (v: unknown) => (v === undefined || v === "" ? undefined : Number(v));
+    if ([num(page), num(limit), num(minPrice), num(maxPrice)].some((v) => v !== undefined && !Number.isFinite(v))) {
+      res.status(400).json({ success: false, message: "page, limit, minPrice and maxPrice must be numbers." });
+      return;
+    }
 
     const result = await getMarketplaceCourses({
       search: search as string,
@@ -74,6 +82,8 @@ export const getMarketplaceCoursesController = async (req: Request, res: Respons
       minPrice: minPrice !== undefined ? Number(minPrice) : undefined,
       maxPrice: maxPrice !== undefined ? Number(maxPrice) : undefined,
       sort: sort as any,
+      page: num(page),
+      limit: num(limit),
     });
 
     res.status(200).json({
@@ -147,9 +157,12 @@ export const deleteCourseController = async (req: Request, res: Response): Promi
       message: "Course deleted successfully",
     });
   } catch (error: any) {
-    const status = error.message?.includes("Forbidden") ? 403 : 400;
+    const status =
+      error?.statusCode ||
+      (error.message?.includes("Forbidden") ? 403 : error.message === "Course not found" ? 404 : 400);
     res.status(status).json({
       success: false,
+      code: error?.code,
       message: error instanceof Error ? error.message : "Failed to delete course",
     });
   }
@@ -164,7 +177,7 @@ export const togglePublishCourseController = async (req: Request, res: Response)
     }
 
     const id = getParam(req.params.id);
-    const { status } = req.body;
+    const { status } = req.body ?? {};
     const course = await togglePublishCourse(id, user._id.toString(), status);
     res.status(200).json({
       success: true,
@@ -360,6 +373,17 @@ export const uploadCourseAssetController = async (req: Request, res: Response): 
     const file = req.file;
     if (!file) {
       res.status(400).json({ success: false, message: "No file uploaded" });
+      return;
+    }
+
+    // F-14: the bytes must match the extension (e.g. an .exe renamed to .png is refused).
+    const signature = await verifyFileContentSignature(file.path, path.extname(file.originalname));
+    if (!signature.valid) {
+      await fs.promises.unlink(file.path).catch(() => undefined);
+      res.status(400).json({
+        success: false,
+        message: `The file content does not match its type. ${signature.reason || ""}`.trim(),
+      });
       return;
     }
 

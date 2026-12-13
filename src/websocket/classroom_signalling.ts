@@ -1,7 +1,10 @@
 import { Server as HttpServer } from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import url from "url";
+import mongoose from "mongoose";
+import User from "../models/User";
 import { verifySessionToken } from "../utils/token";
+import { isSessionStillValid } from "../utils/session";
 import {
   verifySessionAccess,
   registerParticipantJoin,
@@ -122,6 +125,16 @@ export function setupClassroomSignallingServer(server: HttpServer): WebSocketSer
 
         userId = sessionPayload.userId;
         name = (sessionPayload as any).name || "";
+
+        // S-19: reject locked / inactive users and revoked sessions (demo guests have no User record)
+        if (mongoose.Types.ObjectId.isValid(userId)) {
+          const sessionUser = await User.findById(userId).select("status tokenVersion isSuspended").lean();
+          if (sessionUser && !isSessionStillValid(sessionUser as any, sessionPayload.tv)) {
+            socket.write("HTTP/1.1 401 Unauthorized: Session Revoked\r\n\r\n");
+            socket.destroy();
+            return;
+          }
+        }
 
         // Verify room authorization
         const access = await verifySessionAccess(sessionId, userId);

@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import mongoose from "mongoose";
 import Department, { IDepartment } from "../models/Department";
 import TrainingProgram, { ITrainingProgram } from "../models/TrainingProgram";
@@ -264,7 +265,7 @@ export async function getTrainingPrograms(
     query.category = filter.category;
   }
   if (filter?.search && filter.search.trim()) {
-    query.title = { $regex: filter.search.trim(), $options: "i" };
+    query.title = { $regex: escapeRegex(filter.search.trim()), $options: "i" };
   }
 
   const progs = await TrainingProgram.find(query)
@@ -322,9 +323,9 @@ export async function createTrainingProgram(
 ): Promise<ITrainingProgram> {
   const instObjectId = new mongoose.Types.ObjectId(institutionId);
 
-  // Validate courses exist
-  const courseIds = (data.courses || []).map((c) => new mongoose.Types.ObjectId(c.courseId));
-  const validCourses = await Course.find({ _id: { $in: courseIds } });
+  if (!data.title || typeof data.title !== "string" || !data.title.trim()) throw badRequest("Programme title is required.");
+  const validCourses = await resolvePublishedCourses(data.courses);
+  const courseIds = validCourses.map((c) => c._id as mongoose.Types.ObjectId);
 
   const formattedCourses = validCourses.map((c, idx) => {
     const original = data.courses.find((item) => item.courseId.toString() === c._id.toString());
@@ -338,7 +339,7 @@ export async function createTrainingProgram(
   // Collect target employee IDs
   let targetEmployeeUserIds: mongoose.Types.ObjectId[] = [];
   if (Array.isArray(data.assignedEmployees) && data.assignedEmployees.length > 0) {
-    targetEmployeeUserIds = data.assignedEmployees.map((id) => new mongoose.Types.ObjectId(id));
+    targetEmployeeUserIds = await assertActiveMembers(instObjectId, data.assignedEmployees);
   }
 
   // If departments are assigned, resolve employees in those departments
@@ -371,7 +372,7 @@ export async function createTrainingProgram(
   });
 
   // Auto-provision enrollments for assigned employees into program courses
-  await autoProvisionCourseEnrollments(targetEmployeeUserIds, courseIds);
+  await autoProvisionCourseEnrollments(instObjectId, targetEmployeeUserIds, courseIds);
 
   await program.populate<{ "courses.courseId": ICourse }>(
     "courses.courseId",
@@ -418,8 +419,7 @@ export async function updateTrainingProgram(
   if (data.status !== undefined) program.status = data.status;
 
   if (Array.isArray(data.courses)) {
-    const courseIds = data.courses.map((c) => new mongoose.Types.ObjectId(c.courseId));
-    const validCourses = await Course.find({ _id: { $in: courseIds } });
+    const validCourses = await resolvePublishedCourses(data.courses);
     program.courses = validCourses.map((c, idx) => {
       const original = data.courses!.find((item) => item.courseId.toString() === c._id.toString());
       return {
@@ -435,9 +435,7 @@ export async function updateTrainingProgram(
   }
 
   if (Array.isArray(data.assignedEmployees)) {
-    program.assignedEmployees = data.assignedEmployees.map(
-      (id) => new mongoose.Types.ObjectId(id)
-    );
+    program.assignedEmployees = await assertActiveMembers(instObjectId, data.assignedEmployees);
   }
 
   // Re-sync departments if provided
@@ -459,7 +457,7 @@ export async function updateTrainingProgram(
 
   // Sync enrollments
   const allCourseIds = program.courses.map((c) => c.courseId);
-  await autoProvisionCourseEnrollments(program.assignedEmployees, allCourseIds);
+  await autoProvisionCourseEnrollments(instObjectId, program.assignedEmployees, allCourseIds);
 
   await program.populate<{ "courses.courseId": ICourse }>(
     "courses.courseId",
@@ -507,9 +505,7 @@ export async function assignProgram(
     throw error;
   }
 
-  const newEmployeeIds: mongoose.Types.ObjectId[] = employeeUserIds.map(
-    (id) => new mongoose.Types.ObjectId(id)
-  );
+  const newEmployeeIds: mongoose.Types.ObjectId[] = await assertActiveMembers(instObjectId, employeeUserIds || []);
 
   if (Array.isArray(departmentNames) && departmentNames.length > 0) {
     const deptMembers = await InstitutionMembership.find({
@@ -544,9 +540,35 @@ export async function assignProgram(
 
   // Provision enrollments
   const courseIds = program.courses.map((c) => c.courseId);
-  await autoProvisionCourseEnrollments(program.assignedEmployees, courseIds);
+  await autoProvisionCourseEnrollments(instObjectId, program.assignedEmployees, courseIds);
 
   return { program, assignedCount: program.assignedEmployees.length };
+}
+
+const badRequest = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
+
+/**
+ * Programmes may only contain PUBLISHED courses (owner decision 2026-12-13). Paid courses stay
+ * allowed: assigned members get them as an organisation benefit (paymentStatus "waived").
+ */
+async function resolvePublishedCourses(courses: Array<{ courseId: string }> | undefined): Promise<ICourse[]> {
+  const list = Array.isArray(courses) ? courses : [];
+  const ids = list.map((c) => String(c?.courseId || ""));
+  if (ids.some((id) => !mongoose.Types.ObjectId.isValid(id))) throw badRequest("Invalid course ID in programme.");
+  const found = await Course.find({ _id: { $in: ids }, status: "published" });
+  const missing = ids.filter((id) => !found.some((c) => c._id.toString() === id));
+  if (missing.length) throw badRequest("Only published courses can be added to a programme.");
+  return found;
+}
+
+/** Programme assignees must be active members of the organisation (owner decision 2026-12-13). */
+async function assertActiveMembers(institutionId: mongoose.Types.ObjectId, userIds: Array<string | mongoose.Types.ObjectId>): Promise<mongoose.Types.ObjectId[]> {
+  const ids = userIds.map((id) => String(id));
+  if (ids.some((id) => !mongoose.Types.ObjectId.isValid(id))) throw badRequest("Invalid member ID in programme assignment.");
+  const unique = [...new Set(ids)];
+  const active = await InstitutionMembership.find({ institutionId, userId: { $in: unique }, status: "active" }).distinct("userId");
+  if (active.length !== unique.length) throw badRequest("Programmes can only be assigned to active members of this organisation.");
+  return unique.map((id) => new mongoose.Types.ObjectId(id));
 }
 
 /**
@@ -554,11 +576,15 @@ export async function assignProgram(
  * Reuses existing Enrollment model and does NOT duplicate course progress!
  */
 async function autoProvisionCourseEnrollments(
+  institutionId: mongoose.Types.ObjectId,
   employeeUserIds: mongoose.Types.ObjectId[],
   courseIds: mongoose.Types.ObjectId[]
 ) {
-  for (const empId of employeeUserIds) {
-    for (const cId of courseIds) {
+  // Re-check at provisioning time so programmes saved before these rules cannot grant access.
+  const members: mongoose.Types.ObjectId[] = await InstitutionMembership.find({ institutionId, userId: { $in: employeeUserIds }, status: "active" }).distinct("userId");
+  const published: mongoose.Types.ObjectId[] = await Course.find({ _id: { $in: courseIds }, status: "published" }).distinct("_id");
+  for (const empId of members) {
+    for (const cId of published) {
       const existing = await Enrollment.findOne({ learner: empId, course: cId });
       if (!existing) {
         await Enrollment.create({

@@ -8,7 +8,7 @@ import {
   getStudentAnalyticsController,
   recordStudySessionController,
 } from "../controllers/student_controller";
-import { authenticateStudent } from "../middlewares/auth_middleware";
+import { authenticateStudent, authenticateTeacher } from "../middlewares/auth_middleware";
 
 const router = Router();
 
@@ -18,7 +18,8 @@ router.post("/dashboard/study-session", authenticateStudent, recordStudySessionC
 
 // Profile and Lookup Endpoints (Authenticated)
 router.post("/", authenticateStudent, createStudentController);
-router.get("/search", authenticateStudent, searchStudentController);
+// Teachers add students to class sections by exact email (S-23: not open to students)
+router.get("/search", authenticateTeacher, searchStudentController);
 router.get("/by-email/:email", authenticateStudent, getStudentByEmailController);
 router.get("/:id", authenticateStudent, getStudentController);
 router.put("/:id", authenticateStudent, updateStudentController);

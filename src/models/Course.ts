@@ -126,12 +126,18 @@ const sectionSchema = new Schema<ICourseSection>(
   { timestamps: true }
 );
 
+// F-27: length limits for listing fields.
+export const COURSE_TITLE_MAX = 200;
+export const COURSE_SHORT_DESCRIPTION_MAX = 500;
+export const COURSE_DESCRIPTION_MAX = 20000;
+
 const courseSchema = new Schema<ICourse>(
   {
     title: {
       type: String,
       required: true,
       trim: true,
+      maxlength: [COURSE_TITLE_MAX, `Course title must be at most ${COURSE_TITLE_MAX} characters.`],
       index: true,
     },
     slug: {
@@ -145,11 +151,16 @@ const courseSchema = new Schema<ICourse>(
     shortDescription: {
       type: String,
       trim: true,
+      maxlength: [
+        COURSE_SHORT_DESCRIPTION_MAX,
+        `Short description must be at most ${COURSE_SHORT_DESCRIPTION_MAX} characters.`,
+      ],
     },
     description: {
       type: String,
       required: true,
       trim: true,
+      maxlength: [COURSE_DESCRIPTION_MAX, `Description must be at most ${COURSE_DESCRIPTION_MAX} characters.`],
     },
     thumbnail: {
       type: String,
@@ -190,7 +201,7 @@ const courseSchema = new Schema<ICourse>(
     },
     currency: {
       type: String,
-      default: "USD",
+      default: "INR",
       trim: true,
     },
     allowInstalments: {

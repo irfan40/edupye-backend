@@ -1,11 +1,10 @@
+import { escapeRegex } from "../utils/regex";
 import { Request, Response } from "express";
 import mongoose from "mongoose";
 import Note from "../models/Note";
 import Folder from "../models/Folder";
 import CalendarEvent from "../models/CalendarEvent";
 import StudentProject from "../models/StudentProject";
-import User from "../models/User";
-import StudentProfile from "../models/StudentProfile";
 
 // Helper to safely extract string param in Express 5
 const getParamId = (req: Request): string => {
@@ -13,65 +12,16 @@ const getParamId = (req: Request): string => {
   return Array.isArray(raw) ? raw[0] : (raw as string) || "";
 };
 
-// Helper to resolve the active student's userId and studentProfileId
+// Resolve the signed-in student from the verified session only (authenticateStudent runs on the router).
 const resolveStudentIds = async (
   req: Request
 ): Promise<{ userId: mongoose.Types.ObjectId; studentProfileId?: mongoose.Types.ObjectId }> => {
-  if (req.user?._id) {
-    return {
-      userId: req.user._id as mongoose.Types.ObjectId,
-      studentProfileId: req.studentProfile?._id as mongoose.Types.ObjectId | undefined,
-    };
+  if (!req.user?._id) {
+    throw Object.assign(new Error("Authentication required"), { statusCode: 401 });
   }
-
-  const rawUserId =
-    (req.headers["x-user-id"] as string) || (req.query.userId as string);
-  if (rawUserId && mongoose.Types.ObjectId.isValid(rawUserId)) {
-    const user = await User.findById(rawUserId);
-    if (user) {
-      const profile = await StudentProfile.findOne({ userId: user._id });
-      return {
-        userId: user._id as mongoose.Types.ObjectId,
-        studentProfileId: profile?._id as mongoose.Types.ObjectId | undefined,
-      };
-    }
-  }
-
-  const rawProfileId =
-    (req.headers["x-student-profile-id"] as string) ||
-    (req.query.studentProfileId as string);
-  if (rawProfileId && mongoose.Types.ObjectId.isValid(rawProfileId)) {
-    const profile = await StudentProfile.findById(rawProfileId);
-    if (profile) {
-      return {
-        userId: profile.userId as mongoose.Types.ObjectId,
-        studentProfileId: profile._id as mongoose.Types.ObjectId,
-      };
-    }
-  }
-
-  // Fallback in dev/local mode: find or create default student
-  let profile = await StudentProfile.findOne();
-  if (!profile) {
-    let user = await User.findOne();
-    if (!user) {
-      user = await User.create({
-        email: "student@edupye.com",
-        name: "Student",
-        userType: "student",
-      });
-    }
-    profile = await StudentProfile.create({
-      userId: user._id,
-      name: user.name || "Student",
-      goal: "School Curriculum Mastery",
-      learningPath: "school",
-    });
-  }
-
   return {
-    userId: profile.userId as mongoose.Types.ObjectId,
-    studentProfileId: profile._id as mongoose.Types.ObjectId,
+    userId: req.user._id as mongoose.Types.ObjectId,
+    studentProfileId: req.studentProfile?._id as mongoose.Types.ObjectId | undefined,
   };
 };
 
@@ -92,7 +42,7 @@ export const getNotes = async (req: Request, res: Response): Promise<void> => {
       filter.tags = tag;
     }
     if (search && typeof search === "string") {
-      const searchRegex = new RegExp(search, "i");
+      const searchRegex = new RegExp(escapeRegex(search), "i");
       filter.$or = [{ title: searchRegex }, { content: searchRegex }];
     }
 
@@ -319,6 +269,7 @@ export const updateFolder = async (req: Request, res: Response): Promise<void> =
       return;
     }
 
+    const { userId } = await resolveStudentIds(req);
     const { name, title, desc, color, category } = req.body;
     const updateData: any = {};
     if (name !== undefined) updateData.name = name.trim();
@@ -327,7 +278,7 @@ export const updateFolder = async (req: Request, res: Response): Promise<void> =
     if (color !== undefined) updateData.color = color;
     if (category !== undefined) updateData.category = category;
 
-    const folder = await Folder.findByIdAndUpdate(id, updateData, { new: true });
+    const folder = await Folder.findOneAndUpdate({ _id: id, userId }, updateData, { returnDocument: "after" });
     if (!folder) {
       res.status(404).json({ success: false, message: "Folder not found" });
       return;
@@ -352,14 +303,15 @@ export const deleteFolder = async (req: Request, res: Response): Promise<void> =
       return;
     }
 
-    const deleted = await Folder.findByIdAndDelete(id);
+    const { userId } = await resolveStudentIds(req);
+    const deleted = await Folder.findOneAndDelete({ _id: id, userId });
     if (!deleted) {
       res.status(404).json({ success: false, message: "Folder not found" });
       return;
     }
 
     // Unlink notes from deleted folder
-    await Note.updateMany({ folderId: id }, { $unset: { folderId: "" } });
+    await Note.updateMany({ folderId: id, userId }, { $unset: { folderId: "" } });
 
     res.status(200).json({
       success: true,
@@ -440,8 +392,12 @@ export const updateCalendarEvent = async (req: Request, res: Response): Promise<
       return;
     }
 
-    const updateData = { ...req.body };
-    const event = await CalendarEvent.findByIdAndUpdate(id, updateData, { new: true });
+    const { userId } = await resolveStudentIds(req);
+    const updateData: Record<string, unknown> = {};
+    for (const key of ["title", "description", "eventType", "date", "startTime", "endTime", "location", "color", "isCompleted"] as const) {
+      if (req.body?.[key] !== undefined) updateData[key] = typeof req.body[key] === "string" ? req.body[key].trim() : req.body[key];
+    }
+    const event = await CalendarEvent.findOneAndUpdate({ _id: id, userId }, updateData, { returnDocument: "after", runValidators: true });
     if (!event) {
       res.status(404).json({ success: false, message: "Event not found" });
       return;
@@ -465,7 +421,8 @@ export const deleteCalendarEvent = async (req: Request, res: Response): Promise<
       return;
     }
 
-    const deleted = await CalendarEvent.findByIdAndDelete(id);
+    const { userId } = await resolveStudentIds(req);
+    const deleted = await CalendarEvent.findOneAndDelete({ _id: id, userId });
     if (!deleted) {
       res.status(404).json({ success: false, message: "Event not found" });
       return;
@@ -532,8 +489,12 @@ export const updateProject = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    const updateData = { ...req.body };
-    const project = await StudentProject.findByIdAndUpdate(id, updateData, { new: true });
+    const { userId } = await resolveStudentIds(req);
+    const updateData: Record<string, unknown> = {};
+    for (const key of ["name", "title", "content", "status", "dueDate", "tags"] as const) {
+      if (req.body?.[key] !== undefined) updateData[key] = typeof req.body[key] === "string" ? req.body[key].trim() : req.body[key];
+    }
+    const project = await StudentProject.findOneAndUpdate({ _id: id, userId }, updateData, { returnDocument: "after", runValidators: true });
     if (!project) {
       res.status(404).json({ success: false, message: "Project not found" });
       return;
@@ -557,7 +518,8 @@ export const deleteProject = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    const deleted = await StudentProject.findByIdAndDelete(id);
+    const { userId } = await resolveStudentIds(req);
+    const deleted = await StudentProject.findOneAndDelete({ _id: id, userId });
     if (!deleted) {
       res.status(404).json({ success: false, message: "Project not found" });
       return;

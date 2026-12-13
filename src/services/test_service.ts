@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import mongoose from "mongoose";
 import Test, { ITest, IAssessmentSchedule } from "../models/Test";
 import Question, { IQuestion } from "../models/Question";
@@ -157,9 +158,9 @@ export const listTests = async (filters: TestFilterOptions = {}) => {
   if (filters.search) {
     const s = filters.search.trim();
     query.$or = [
-      { title: new RegExp(s, "i") },
-      { description: new RegExp(s, "i") },
-      { subject: new RegExp(s, "i") },
+      { title: new RegExp(escapeRegex(s), "i") },
+      { description: new RegExp(escapeRegex(s), "i") },
+      { subject: new RegExp(escapeRegex(s), "i") },
     ];
   }
 

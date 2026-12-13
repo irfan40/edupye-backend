@@ -3,6 +3,12 @@ import Party from "../models/Party";
 import SalesQuote from "../models/SalesQuote";
 import Account from "../models/Account";
 
+/** Identity and audit fields are never changed through an update body. */
+const editableFields = (body: any): Record<string, unknown> => {
+  const { id, _id, __v, createdAt, updatedAt, ...rest } = body || {};
+  return rest;
+};
+
 export const adminCrmController = {
   // -------------------------------------------------------------------------
   // PARTIES (Customers, Suppliers, Leads)
@@ -74,7 +80,7 @@ export const adminCrmController = {
         return;
       }
 
-      Object.assign(party, req.body);
+      Object.assign(party, editableFields(req.body));
       await party.save();
 
       res.json({ success: true, data: party.toObject() });
@@ -308,7 +314,7 @@ export const adminCrmController = {
         return;
       }
 
-      Object.assign(account, req.body);
+      Object.assign(account, editableFields(req.body));
       await account.save();
 
       res.json({ success: true, data: account.toObject() });

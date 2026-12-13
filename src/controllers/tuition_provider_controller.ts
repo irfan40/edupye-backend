@@ -13,7 +13,7 @@ import TuitionAttendance from "../models/TuitionAttendance";
 import TuitionProviderProfile from "../models/TuitionProviderProfile";
 import AcademyEnquiry from "../models/AcademyEnquiry";
 import User from "../models/User";
-import { hashPassword } from "../utils/password";
+import { hashPassword, getPasswordPolicyError } from "../utils/password";
 
 export const getMyProfile = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -485,8 +485,9 @@ export const applyForTutor = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    if (!cleanPassword || cleanPassword.length < 6) {
-      res.status(400).json({ success: false, message: "Password must be at least 6 characters long." });
+    const passwordPolicyError = getPasswordPolicyError(cleanPassword);
+    if (passwordPolicyError) {
+      res.status(400).json({ success: false, message: passwordPolicyError });
       return;
     }
 
@@ -567,7 +568,7 @@ export const applyForTutor = async (req: Request, res: Response): Promise<void> 
         calculatedTier: "standard",
         isActive: true,
       },
-      { new: true, upsert: true }
+      { returnDocument: "after", upsert: true }
     );
 
     res.status(201).json({

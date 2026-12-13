@@ -1,3 +1,4 @@
+import { escapeRegex } from "../utils/regex";
 import { Request, Response } from "express";
 import mongoose from "mongoose";
 import path from "path";
@@ -6,79 +7,13 @@ import { ResearchDocument, ResearchDocType } from "../models/ResearchDocument";
 import { ResearchFolder } from "../models/ResearchFolder";
 import ResearchPaper from "../models/ResearchPaper";
 import ResearchProject from "../models/ResearchProject";
+import { researchPaperService } from "../services/research_paper_service";
 import ResearcherProfile from "../models/ResearcherProfile";
 import User from "../models/User";
 
 const resolveResearcherId = async (req: Request): Promise<string | undefined> => {
-  const authHeader = req.headers.authorization;
-  const bearerToken = authHeader?.startsWith("Bearer ")
-    ? authHeader.substring(7).trim()
-    : undefined;
-
-  const rawCandidate =
-    (req.headers["x-researcher-id"] as string) ||
-    (req.headers["x-researcher-profile-id"] as string) ||
-    (req.headers["x-user-id"] as string) ||
-    bearerToken ||
-    (req.headers["x-user-email"] as string) ||
-    (req.query.researcherId as string) ||
-    (req.query.userId as string) ||
-    req.body?.researcherId ||
-    req.body?.userId ||
-    undefined;
-
-  if (!rawCandidate || typeof rawCandidate !== "string") {
-    const defaultProfile = await ResearcherProfile.findOne();
-    return defaultProfile?._id?.toString();
-  }
-
-  const clean = rawCandidate.trim();
-  if (!clean) return undefined;
-
-  if (clean.includes("@")) {
-    const user = await User.findOne({ email: clean.toLowerCase() });
-    if (user) {
-      let profile = await ResearcherProfile.findOne({ userId: user._id });
-      if (!profile) {
-        profile = await ResearcherProfile.create({
-          userId: user._id,
-          fullName: user.name || clean.split("@")[0],
-          contact: { email: user.email },
-          onboardingCompleted: false,
-          onboardingStep: 1,
-        });
-      }
-      return profile._id.toString();
-    }
-    const profile = await ResearcherProfile.findOne({ "contact.email": clean.toLowerCase() });
-    if (profile) return profile._id.toString();
-  }
-
-  if (mongoose.Types.ObjectId.isValid(clean)) {
-    const objId = new mongoose.Types.ObjectId(clean);
-
-    const profile = await ResearcherProfile.findById(objId);
-    if (profile) return profile._id.toString();
-
-    const profileByUser = await ResearcherProfile.findOne({ userId: objId });
-    if (profileByUser) return profileByUser._id.toString();
-
-    const user = await User.findById(objId);
-    if (user) {
-      const newProfile = await ResearcherProfile.create({
-        userId: user._id,
-        fullName: user.name || user.email.split("@")[0],
-        contact: { email: user.email },
-        onboardingCompleted: false,
-        onboardingStep: 1,
-      });
-      return newProfile._id.toString();
-    }
-
-    return clean;
-  }
-
-  return clean;
+  // Identity comes ONLY from the verified session (authenticateResearcher on the router).
+  return req.researcherProfile?._id?.toString();
 };
 
 const inferDocType = (fileName: string, mimeType: string, requestedType?: string): ResearchDocType => {
@@ -158,6 +93,17 @@ export const uploadResearchDocumentController = async (req: Request, res: Respon
     if (projectId && mongoose.Types.ObjectId.isValid(projectId)) {
       const projectExists = await ResearchProject.findById(projectId);
       if (projectExists) {
+        // Only the project's owner or collaborators may file documents into it.
+        try {
+          await researchPaperService.getProjectById(String(projectId), researcherId);
+        } catch (accessErr: any) {
+          await fs.promises.unlink(file.path).catch(() => undefined);
+          res.status(403).json({
+            success: false,
+            message: accessErr?.message || "Unauthorized: You do not have access to this project",
+          });
+          return;
+        }
         validProjectId = projectExists._id;
       }
     }
@@ -267,10 +213,10 @@ export const getResearchDocumentsController = async (req: Request, res: Response
     if (search && typeof search === "string" && search.trim()) {
       const q = search.trim();
       filter.$or = [
-        { title: { $regex: q, $options: "i" } },
-        { originalFileName: { $regex: q, $options: "i" } },
-        { tags: { $in: [new RegExp(q, "i")] } },
-        { description: { $regex: q, $options: "i" } },
+        { title: { $regex: escapeRegex(q), $options: "i" } },
+        { originalFileName: { $regex: escapeRegex(q), $options: "i" } },
+        { tags: { $in: [new RegExp(escapeRegex(q), "i")] } },
+        { description: { $regex: escapeRegex(q), $options: "i" } },
       ];
     }
 

@@ -29,11 +29,13 @@ export const handleAIChatController = async (
       data: result,
     });
   } catch (error) {
-    console.error("Error handling AI chat request:", error);
+    const status = (error as any)?.statusCode;
+    if (!status) console.error("Error handling AI chat request:", error);
     const message =
       error instanceof Error ? error.message : "Failed to process AI chat query";
-    res.status(500).json({
+    res.status(status || 500).json({
       success: false,
+      code: (error as any)?.code,
       message,
     });
   }

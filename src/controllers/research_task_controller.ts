@@ -114,6 +114,8 @@ export const createTaskController = async (req: Request, res: Response): Promise
       ? 400
       : msg.includes("not found")
       ? 404
+      : /^Invalid .*ID/i.test(msg)
+      ? 400
       : 500;
 
     res.status(statusCode).json({
@@ -160,6 +162,8 @@ export const listProjectTasksController = async (req: Request, res: Response): P
       ? 403
       : msg.includes("not found")
       ? 404
+      : /^Invalid .*ID/i.test(msg)
+      ? 400
       : 500;
 
     res.status(statusCode).json({
@@ -193,6 +197,8 @@ export const getTaskByIdController = async (req: Request, res: Response): Promis
       ? 403
       : msg.includes("not found")
       ? 404
+      : /^Invalid .*ID/i.test(msg)
+      ? 400
       : 500;
 
     res.status(statusCode).json({
@@ -229,6 +235,8 @@ export const updateTaskController = async (req: Request, res: Response): Promise
       ? 400
       : msg.includes("not found")
       ? 404
+      : /^Invalid .*ID/i.test(msg)
+      ? 400
       : 500;
 
     res.status(statusCode).json({
@@ -315,6 +323,8 @@ export const updateTaskAssigneeController = async (req: Request, res: Response):
       ? 400
       : msg.includes("not found")
       ? 404
+      : /^Invalid .*ID/i.test(msg)
+      ? 400
       : 500;
 
     res.status(statusCode).json({
@@ -348,6 +358,8 @@ export const deleteTaskController = async (req: Request, res: Response): Promise
       ? 403
       : msg.includes("not found")
       ? 404
+      : /^Invalid .*ID/i.test(msg)
+      ? 400
       : 500;
 
     res.status(statusCode).json({
