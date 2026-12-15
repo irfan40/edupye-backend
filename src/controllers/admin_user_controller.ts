@@ -1,4 +1,5 @@
 import { getPasswordPolicyError, generatePolicyPassword } from "../utils/password";
+import { recordAudit } from "../services/audit_service";
 import { escapeRegex } from "../utils/regex";
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
@@ -676,6 +677,7 @@ export const adminUserController = {
         }
       }
 
+      const previousStatus = targetUser.status;
       targetUser.status = status;
       if (status === "Locked") {
         targetUser.lockoutReason = reason || "Account locked by administrator.";
@@ -685,9 +687,20 @@ export const adminUserController = {
       } else if (status === "Active") {
         targetUser.lockoutReason = undefined;
         targetUser.failedLoginAttempts = 0;
+        // Re-activating an archived account (S-03) restores it.
+        targetUser.archivedAt = null;
+        targetUser.archivedBy = null;
       }
 
       await targetUser.save();
+
+      // Phase 8: status changes (lock, deactivate, reactivate) are audited like archive and delete.
+      void recordAudit({
+        action: "admin.user_status_changed",
+        actor: { userId: currentUser._id, email: currentUser.email, kind: "admin" },
+        target: { type: "User", id: String(targetUser._id) },
+        details: { from: previousStatus || null, to: status, reason: typeof reason === "string" && reason.trim() ? reason.trim().slice(0, 500) : undefined },
+      });
 
       const userObject: any = targetUser.toObject();
       delete userObject.passwordHash;
@@ -756,7 +769,34 @@ export const adminUserController = {
         }
       }
 
+      // S-03 / D-3: only a Super Admin deletes permanently. An Admin's delete archives the
+      // staff account instead: it can no longer sign in, its sessions end, and it can be restored.
+      if (!isSuperAdmin(currentUserRole)) {
+        targetUser.status = "Archived";
+        targetUser.archivedAt = new Date();
+        targetUser.archivedBy = currentUser._id;
+        targetUser.tokenVersion = (targetUser.tokenVersion || 0) + 1;
+        await targetUser.save();
+        void recordAudit({
+          action: "admin.user_archived",
+          actor: { userId: currentUser._id, email: currentUser.email, kind: "admin" },
+          target: { type: "User", id: targetUser._id },
+        });
+        res.json({
+          success: true,
+          archived: true,
+          message: `Account @${targetUser.username} (${targetUser.displayName}) archived. Only a Super Administrator can delete it permanently.`,
+        });
+        return;
+      }
+
       await User.deleteOne({ _id: targetUser._id });
+      void recordAudit({
+        action: "admin.user_deleted_permanently",
+        actor: { userId: currentUser._id, email: currentUser.email, kind: "admin" },
+        target: { type: "User", id: targetUser._id },
+        details: { username: targetUser.username, adminRole: targetUser.adminRole },
+      });
 
       res.json({
         success: true,

@@ -5,13 +5,83 @@ import TuitionProgram, { generateProgramCode } from "../models/TuitionProgram";
 import TuitionRequest from "../models/TuitionRequest";
 import TuitionProviderProfile from "../models/TuitionProviderProfile";
 import CombinedStudyMessage from "../models/CombinedStudyMessage";
-import TuitionTransaction from "../models/TuitionTransaction";
-import TeacherPayout from "../models/TeacherPayout";
-import TuitionEnrollment from "../models/TuitionEnrollment";
-import Enrollment from "../models/Enrollment";
+import LiveClassSession from "../models/LiveClassSession";
 import TuitionComplaint from "../models/TuitionComplaint";
-import * as payoutService from "../services/tuition_payout_service";
+import AcademyFeePayment from "../models/AcademyFeePayment";
+import AcademyFeeStructure from "../models/AcademyFeeStructure";
+import AcademyNotice from "../models/AcademyNotice";
+import TuitionHomework from "../models/TuitionHomework";
+import TuitionLiveAssessment from "../models/TuitionLiveAssessment";
+import TuitionProgramAssessment from "../models/TuitionProgramAssessment";
 import * as complianceService from "../services/tuition_compliance_service";
+import { generatePolicyPassword, getPasswordPolicyError, hashPassword } from "../utils/password";
+import { sendPasswordSetupLink } from "../services/password_reset_service";
+import { recordAudit } from "../services/audit_service";
+import { isSuperAdmin, isAdmin, isTuitionOperationsAdmin, isStaff } from "../middlewares/admin_module_middleware";
+
+/**
+ * S-03: the tuition user-access endpoints manage student and teacher accounts only.
+ * Platform admin and staff accounts are managed in user management and are never revoked,
+ * archived or deleted here.
+ */
+const isPlatformAdminAccount = (user: any): boolean => {
+  if (user?.adminRole) return true;
+  const role = user?.role;
+  return isSuperAdmin(role) || isAdmin(role) || isTuitionOperationsAdmin(role) || isStaff(role);
+};
+
+const ADMIN_ACCOUNT_PROTECTED_MESSAGE =
+  "Administrator and staff accounts cannot be changed from tuition user access. Use user management instead.";
+
+const STUDENT_ROLES = ["student", "learner", "personal"];
+
+/**
+ * S-10: of the given ids, those that are not active student accounts (missing, admins, staff, teachers,
+ * locked or archived accounts). Only students can be placed in a programme.
+ */
+async function idsThatAreNotStudents(ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const valid = ids.filter((sid) => mongoose.Types.ObjectId.isValid(sid));
+  const accounts = valid.length
+    ? await User.find({ _id: { $in: valid } }).select("userType activeRole roles adminRole status archivedAt").lean()
+    : [];
+  const ok = new Set(
+    accounts
+      .filter(
+        (u: any) =>
+          !u.adminRole &&
+          !u.archivedAt &&
+          String(u.status || "Active").toLowerCase() === "active" &&
+          (STUDENT_ROLES.includes(u.userType) ||
+            STUDENT_ROLES.includes(u.activeRole) ||
+            (Array.isArray(u.roles) && u.roles.some((r: string) => STUDENT_ROLES.includes(r))))
+      )
+      .map((u: any) => String(u._id))
+  );
+  return ids.filter((sid) => !ok.has(sid));
+}
+
+function notStudentsBody(refused: string[]) {
+  return {
+    success: false,
+    code: "NOT_STUDENTS",
+    message: `${refused.length} of the selected accounts ${refused.length === 1 ? "is not an active student account" : "are not active student accounts"}. Nobody was enrolled.`,
+    refusedIds: refused,
+  };
+}
+
+/** Ids being added to a roster: those in next that are not already in current. */
+function addedIds(current: unknown[], next: unknown[]): string[] {
+  const have = new Set((current || []).map((x) => String(x)));
+  return Array.from(new Set((next || []).map((x) => String(x)))).filter((x) => !have.has(x));
+}
+
+/** A programme with its teachers and students, as the admin screens show it. */
+function populateProgram(programId: unknown) {
+  return TuitionProgram.findById(programId)
+    .populate("teacherIds", "name displayName email teacherCode activeRole")
+    .populate("enrolledStudentIds", "name displayName email studentCode activeRole");
+}
 
 export const adminEdupyeController = {
   /**
@@ -23,6 +93,7 @@ export const adminEdupyeController = {
       const [totalStudents, totalTeachers, activeTuitionPrograms, pendingUsers, pendingRequests] =
         await Promise.all([
           User.countDocuments({
+            adminRole: null, // admin and staff accounts are never counted or listed as students/teachers
             $or: [
               { role: { $in: ["student", "learner", "personal"] } },
               { activeRole: { $in: ["student", "learner", "personal"] } },
@@ -31,6 +102,7 @@ export const adminEdupyeController = {
             ],
           } as any),
           User.countDocuments({
+            adminRole: null, // admin and staff accounts are never counted or listed as students/teachers
             $or: [
               { role: { $in: ["teacher", "tuition_provider", "educator"] } },
               { activeRole: { $in: ["teacher", "tuition_provider", "educator"] } },
@@ -44,7 +116,6 @@ export const adminEdupyeController = {
         ]);
 
       const pendingAccessRequests = pendingUsers + pendingRequests;
-      const activeLiveSessions = activeTuitionPrograms;
 
       // Recent Activity
       const recentUsers = await User.find({
@@ -61,7 +132,6 @@ export const adminEdupyeController = {
           totalTeachers,
           activeTuitionPrograms,
           pendingAccessRequests,
-          activeLiveSessions,
           recentActivity: recentUsers.map((u: any) => ({
             id: u._id,
             name: u.displayName || u.name || u.username || u.email,
@@ -86,6 +156,7 @@ export const adminEdupyeController = {
   async getTuitionTeachers(req: Request, res: Response): Promise<void> {
     try {
       const teachers: any[] = await User.find({
+        adminRole: null, // admin and staff accounts are never counted or listed as students/teachers
         $or: [
           { role: { $in: ["teacher", "tuition_provider", "educator"] } },
           { activeRole: { $in: ["teacher", "tuition_provider", "educator"] } },
@@ -331,6 +402,7 @@ export const adminEdupyeController = {
   async getTuitionStudents(req: Request, res: Response): Promise<void> {
     try {
       const students = await User.find({
+        adminRole: null, // admin and staff accounts are never counted or listed as students/teachers
         $or: [
           { role: { $in: ["student", "learner", "personal"] } },
           { activeRole: { $in: ["student", "learner", "personal"] } },
@@ -480,6 +552,18 @@ export const adminEdupyeController = {
         return;
       }
 
+      // S-02: never a shared default password. An admin-supplied password must meet the policy;
+      // otherwise a random one is generated, and the student sets their own through an e-mailed link.
+      const suppliedPassword = typeof password === "string" && password.length > 0 ? password : null;
+      if (suppliedPassword) {
+        const policyError = getPasswordPolicyError(suppliedPassword);
+        if (policyError) {
+          res.status(400).json({ success: false, message: `Initial password: ${policyError}` });
+          return;
+        }
+      }
+      const generatedPassword = suppliedPassword ? null : generatePolicyPassword();
+
       const studentEmail = email ? email.trim().toLowerCase() : `student_${Date.now()}@edupye.academy`;
       const baseUsername = (name || "student").toLowerCase().replace(/[^a-z0-9]/g, "") + "_" + Math.floor(1000 + Math.random() * 9000);
 
@@ -494,7 +578,7 @@ export const adminEdupyeController = {
         displayName: displayName || name,
         username: baseUsername,
         email: studentEmail,
-        password: password || "Edupye@2026",
+        password: await hashPassword(suppliedPassword || (generatedPassword as string)),
         role: "student",
         activeRole: "student",
         userType: "student",
@@ -508,6 +592,27 @@ export const adminEdupyeController = {
 
       const studentCode = user.issuePermanentTuitionCode();
       await user.save();
+
+      const adminUser = req.user as any;
+      // A setup link only makes sense for a real address, not the placeholder used for phone-only admissions.
+      const hasRealEmail = Boolean(email && String(email).trim());
+      let setupLinkSent = false;
+      if (generatedPassword && hasRealEmail) {
+        try {
+          setupLinkSent = await sendPasswordSetupLink(
+            { _id: user._id, email: user.email, name: user.name },
+            { userId: adminUser?._id, email: adminUser?.email }
+          );
+        } catch (linkErr) {
+          console.error("[admissions] Could not issue password setup link:", linkErr instanceof Error ? linkErr.message : linkErr);
+        }
+      }
+      void recordAudit({
+        action: "admin.tuition_student_created",
+        actor: { userId: adminUser?._id, email: adminUser?.email, kind: "admin" },
+        target: { type: "User", id: user._id },
+        details: { studentCode, passwordSource: suppliedPassword ? "admin" : "generated", setupLinkSent },
+      });
 
       let assignedProgram: any = null;
       if (programId && mongoose.Types.ObjectId.isValid(programId)) {
@@ -540,6 +645,9 @@ export const adminEdupyeController = {
       res.status(201).json({
         success: true,
         message: `Student admitted successfully with permanent ID ${studentCode}`,
+        setupLinkSent,
+        // Shown once to the admin only when no setup link could be sent (e.g. phone-only admission).
+        temporaryPassword: generatedPassword && !setupLinkSent ? generatedPassword : undefined,
         student: {
           id: user._id,
           name: user.displayName || user.name,
@@ -562,12 +670,121 @@ export const adminEdupyeController = {
   },
 
   /**
+   * POST /api/admin/tuition/teachers
+   * Adds a teacher from the admin application (owner decision, 2026-12-14: teachers can also still
+   * register themselves and wait for approval). The teacher is approved at once, gets a permanent
+   * teacher code, and sets their own password through an e-mailed setup link: no password is
+   * chosen by the admin or returned, unless the link could not be sent.
+   */
+  async createTuitionTeacher(req: Request, res: Response): Promise<void> {
+    try {
+      const { name, email, phone, programId } = req.body || {};
+      const cleanName = typeof name === "string" ? name.trim() : "";
+      const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      if (!cleanName || !cleanEmail) {
+        res.status(400).json({ success: false, message: "Teacher name and e-mail are required." });
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        res.status(400).json({ success: false, message: "Enter a valid e-mail address." });
+        return;
+      }
+      if (await User.exists({ email: cleanEmail })) {
+        res.status(409).json({ success: false, message: "A user with this email address already exists." });
+        return;
+      }
+
+      let program: any = null;
+      if (programId !== undefined && programId !== null && programId !== "") {
+        if (!mongoose.Types.ObjectId.isValid(String(programId))) {
+          res.status(400).json({ success: false, message: "Invalid programme." });
+          return;
+        }
+        program = await TuitionProgram.findById(programId);
+        if (!program || program.status === "archived") {
+          res.status(404).json({ success: false, message: "Programme not found." });
+          return;
+        }
+      }
+
+      const generatedPassword = generatePolicyPassword();
+      const user = new User({
+        name: cleanName,
+        displayName: cleanName,
+        username: cleanName.toLowerCase().replace(/[^a-z0-9]/g, "") + "_" + Math.floor(1000 + Math.random() * 9000),
+        email: cleanEmail,
+        password: await hashPassword(generatedPassword),
+        role: "teacher",
+        activeRole: "teacher",
+        userType: "teacher",
+        roles: ["teacher"],
+        phone: typeof phone === "string" ? phone.trim() : "",
+        isTuitionTeacher: true,
+        teachingGoal: "tuition",
+        tuitionApprovalStatus: "approved",
+        // Added by EduPye, so EduPye may assign courses to this teacher.
+        providerApprovalStatus: "approved",
+      } as any);
+      const teacherCode = user.issuePermanentTuitionCode();
+      await user.save();
+
+      if (program) {
+        const uid = String(user._id);
+        if (!program.teacherIds.some((t: any) => String(t) === uid)) {
+          program.teacherIds.push(user._id as any);
+          await program.save();
+        }
+      }
+
+      const adminUser = req.user as any;
+      let setupLinkSent = false;
+      try {
+        setupLinkSent = await sendPasswordSetupLink(
+          { _id: user._id, email: user.email, name: user.name },
+          { userId: adminUser?._id, email: adminUser?.email }
+        );
+      } catch (linkErr) {
+        console.error("[teachers] Could not issue password setup link:", linkErr instanceof Error ? linkErr.message : linkErr);
+      }
+      void recordAudit({
+        action: "admin.tuition_teacher_created",
+        actor: { userId: adminUser?._id, email: adminUser?.email, kind: "admin" },
+        target: { type: "User", id: user._id },
+        details: { teacherCode, programId: program ? String(program._id) : undefined, setupLinkSent },
+        req,
+      });
+
+      res.status(201).json({
+        success: true,
+        message: `Teacher added with permanent ID ${teacherCode}`,
+        setupLinkSent,
+        // Shown once to the admin only when the setup link could not be sent.
+        temporaryPassword: setupLinkSent ? undefined : generatedPassword,
+        teacher: {
+          id: user._id,
+          name: user.name,
+          email: user.email,
+          phone: user.phone,
+          teacherCode,
+          tuitionApprovalStatus: "approved",
+          programId: program ? String(program._id) : null,
+          createdAt: user.createdAt,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  },
+
+  /**
    * GET /api/admin/tuition/programs
    * List all Tuition Programs with paired teachers and enrolled students
    */
   async getPrograms(req: Request, res: Response): Promise<void> {
     try {
-      const programs = await TuitionProgram.find({})
+      // Archived programmes are left out unless asked for (?includeArchived=true).
+      const includeArchived = String(req.query.includeArchived || "") === "true";
+      const programs = await TuitionProgram.find(includeArchived ? {} : { status: { $ne: "archived" } })
         .populate("teacherIds", "name displayName email teacherCode activeRole")
         .populate("enrolledStudentIds", "name displayName email studentCode activeRole")
         .sort({ createdAt: -1 });
@@ -637,6 +854,12 @@ export const adminEdupyeController = {
               subject: String(ts.subject || "").trim(),
             }))
         : [];
+
+      const refusedOnCreate = await idsThatAreNotStudents(cleanStudentIds.map(String));
+      if (refusedOnCreate.length > 0) {
+        res.status(400).json(notStudentsBody(refusedOnCreate));
+        return;
+      }
 
       const program = await TuitionProgram.create({
         title: title.trim(),
@@ -721,13 +944,19 @@ export const adminEdupyeController = {
           : Array.isArray(studentIds)
           ? studentIds
           : [];
-        program.enrolledStudentIds = Array.from(
+        const nextStudentIds = Array.from(
           new Set(
             rawStudentIds
               .filter((sid: string) => mongoose.Types.ObjectId.isValid(sid))
               .map((sid: string) => sid.toString())
           )
-        ).map((sid) => new mongoose.Types.ObjectId(sid));
+        );
+        const refusedOnUpdate = await idsThatAreNotStudents(addedIds(program.enrolledStudentIds, nextStudentIds));
+        if (refusedOnUpdate.length > 0) {
+          res.status(400).json(notStudentsBody(refusedOnUpdate));
+          return;
+        }
+        program.enrolledStudentIds = nextStudentIds.map((sid) => new mongoose.Types.ObjectId(sid));
       }
 
       if (teacherSubjects !== undefined && Array.isArray(teacherSubjects)) {
@@ -857,16 +1086,15 @@ export const adminEdupyeController = {
     try {
       const { id } = req.params;
       const { studentIds, enrolledStudentIds } = req.body;
-
       const rawIds = Array.isArray(studentIds) ? studentIds : enrolledStudentIds;
       if (!Array.isArray(rawIds) || rawIds.length === 0) {
         res.status(400).json({ success: false, message: "studentIds array is required." });
         return;
       }
-
-      const validStudentIds = rawIds
-        .filter((sid: string) => mongoose.Types.ObjectId.isValid(sid))
-        .map((sid: string) => new mongoose.Types.ObjectId(sid));
+      if (!mongoose.Types.ObjectId.isValid(String(id))) {
+        res.status(404).json({ success: false, message: "Tuition Program not found." });
+        return;
+      }
 
       const program = await TuitionProgram.findById(id);
       if (!program) {
@@ -874,20 +1102,61 @@ export const adminEdupyeController = {
         return;
       }
 
-      const existingSet = new Set(program.enrolledStudentIds.map((sid) => sid.toString()));
-      validStudentIds.forEach((vid) => existingSet.add(vid.toString()));
-      program.enrolledStudentIds = Array.from(existingSet).map((sid) => new mongoose.Types.ObjectId(sid));
+      const already = new Set(program.enrolledStudentIds.map((sid) => sid.toString()));
+      const requested = Array.from(new Set(rawIds.map((sid: unknown) => String(sid))));
+      const newIds = requested.filter((sid) => !already.has(sid));
 
-      await program.save();
+      // S-10: only active student accounts can be enrolled (never admins, staff or teachers).
+      const refused = await idsThatAreNotStudents(newIds);
+      if (refused.length > 0) {
+        res.status(400).json(notStudentsBody(refused));
+        return;
+      }
 
-      const populated = await TuitionProgram.findById(program._id)
-        .populate("teacherIds", "name displayName email teacherCode activeRole")
-        .populate("enrolledStudentIds", "name displayName email studentCode activeRole");
+      if (newIds.length === 0) {
+        res.status(200).json({ success: true, message: "These students are already enrolled.", program: await populateProgram(program._id) });
+        return;
+      }
+
+      // D-4: enrolment is never blocked by fees. Students in a paid programme with no fee recorded are listed
+      // under "Fee not recorded" until a fee is collected or an Admin waives it with a reason.
+      const isPaidProgramme = Boolean(await AcademyFeeStructure.exists({ programId: program._id, amount: { $gt: 0 } }));
+      let withoutFee: string[] = [];
+      if (isPaidProgramme) {
+        const paid = await AcademyFeePayment.distinct("studentId", {
+          programId: program._id,
+          studentId: { $in: newIds.map((sid) => new mongoose.Types.ObjectId(sid)) },
+          status: { $in: ["Paid", "Partial"] },
+          amountPaid: { $gt: 0 },
+        });
+        const paidSet = new Set(paid.map((sid: any) => String(sid)));
+        withoutFee = newIds.filter((sid) => !paidSet.has(sid));
+      }
+      const adminUser = req.user as any;
+
+      await TuitionProgram.updateOne(
+        { _id: program._id },
+        { $addToSet: { enrolledStudentIds: { $each: newIds.map((sid) => new mongoose.Types.ObjectId(sid)) } } }
+      );
+      void recordAudit({
+        action: "admin.tuition_program_students_enrolled",
+        actor: { userId: adminUser?._id, email: adminUser?.email, kind: "admin" as const },
+        target: { type: "TuitionProgram", id: String(program._id) },
+        details: {
+          title: program.title,
+          added: newIds,
+          paidProgramme: isPaidProgramme,
+          withoutFee,
+        },
+      });
 
       res.status(200).json({
         success: true,
-        message: "Students enrolled in program successfully.",
-        program: populated,
+        message:
+          withoutFee.length > 0
+            ? `Students enrolled. This is a paid programme: ${withoutFee.length === 1 ? "1 student has" : `${withoutFee.length} students have`} no fee recorded yet and will appear under Fee not recorded.`
+            : "Students enrolled in program successfully.",
+        program: await populateProgram(program._id),
       });
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });
@@ -952,13 +1221,19 @@ export const adminEdupyeController = {
 
       const rawStudentIds = Array.isArray(studentIds) ? studentIds : enrolledStudentIds;
       if (Array.isArray(rawStudentIds)) {
-        program.enrolledStudentIds = Array.from(
+        const nextRoster = Array.from(
           new Set(
             rawStudentIds
               .filter((sid: string) => mongoose.Types.ObjectId.isValid(sid))
               .map((sid: string) => sid.toString())
           )
-        ).map((sid) => new mongoose.Types.ObjectId(sid));
+        );
+        const refusedOnRoster = await idsThatAreNotStudents(addedIds(program.enrolledStudentIds, nextRoster));
+        if (refusedOnRoster.length > 0) {
+          res.status(400).json(notStudentsBody(refusedOnRoster));
+          return;
+        }
+        program.enrolledStudentIds = nextRoster.map((sid) => new mongoose.Types.ObjectId(sid));
       }
 
       if (Array.isArray(teacherSubjects)) {
@@ -989,41 +1264,72 @@ export const adminEdupyeController = {
   /**
    * DELETE /api/admin/tuition/programs/:id
    */
+  /**
+   * DELETE /api/admin/tuition/programs/:id
+   * Owner decision (Phase 4): a programme with students or any history (attendance, exams, fees,
+   * homework, assessments, notices, messages, complaints) is ARCHIVED, never erased. Only an empty
+   * programme is deleted permanently. Both are audited.
+   */
   async deleteProgram(req: Request, res: Response): Promise<void> {
     try {
-      const { id } = req.params;
-      await TuitionProgram.findByIdAndDelete(id);
-      res.status(200).json({ success: true, message: "Tuition program deleted successfully." });
+      const id = String(req.params.id);
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        res.status(400).json({ success: false, message: "Invalid programme id." });
+        return;
+      }
+      const program = await TuitionProgram.findById(id).select("title code status enrolledStudentIds").lean();
+      if (!program) {
+        res.status(404).json({ success: false, message: "Tuition program not found." });
+        return;
+      }
+      const programId = program._id;
+      const linked = await Promise.all([
+        // Classes the programme's teachers held (attendance is recorded with them).
+        LiveClassSession.exists({ batchId: programId }),
+        AcademyFeePayment.exists({ programId }),
+        AcademyFeeStructure.exists({ programId }),
+        AcademyNotice.exists({ programId }),
+        TuitionHomework.exists({ programId }),
+        TuitionLiveAssessment.exists({ programId }),
+        TuitionProgramAssessment.exists({ programId }),
+        CombinedStudyMessage.exists({ programId }),
+        TuitionComplaint.exists({ programId }),
+      ]);
+      const hasStudents = (program.enrolledStudentIds || []).length > 0;
+      const hasHistory = linked.some(Boolean);
+      const adminUser = req.user as any;
+      const actor = { userId: adminUser?._id, email: adminUser?.email, kind: "admin" as const };
+
+      if (hasStudents || hasHistory) {
+        if (program.status === "archived") {
+          res.status(409).json({ success: false, message: "This programme is already archived. Programmes with students or history are kept." });
+          return;
+        }
+        await TuitionProgram.updateOne({ _id: programId }, { $set: { status: "archived" } });
+        void recordAudit({
+          action: "admin.tuition_program_archived",
+          actor,
+          target: { type: "TuitionProgram", id: programId },
+          details: { title: program.title, code: program.code, previousStatus: program.status, students: (program.enrolledStudentIds || []).length, hasHistory },
+        });
+        res.status(200).json({
+          success: true,
+          archived: true,
+          message: "Programme archived: it has students or class history, so it is kept. Restore it by setting its status back to active.",
+        });
+        return;
+      }
+
+      await TuitionProgram.deleteOne({ _id: programId });
+      void recordAudit({
+        action: "admin.tuition_program_deleted",
+        actor,
+        target: { type: "TuitionProgram", id: programId },
+        details: { title: program.title, code: program.code },
+      });
+      res.status(200).json({ success: true, archived: false, message: "Empty programme deleted." });
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });
-    }
-  },
-
-  /**
-   * GET /api/admin/tuition/payouts
-   * List payouts for review
-   */
-  async getPayouts(req: Request, res: Response): Promise<void> {
-    try {
-      const payouts = await payoutService.listTeacherPayouts({});
-      res.status(200).json({ success: true, count: payouts.length, payouts });
-    } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message });
-    }
-  },
-
-  /**
-   * POST /api/admin/tuition/payouts/:id/approve
-   */
-  async approvePayout(req: Request, res: Response): Promise<void> {
-    try {
-      const adminUserId = (req.user as any)?._id?.toString() || "admin";
-      const { id } = req.params;
-      const { adminNotes } = req.body;
-      const payout = await payoutService.adminApprovePayout(adminUserId, String(id), adminNotes);
-      res.status(200).json({ success: true, message: "Payout approved successfully", payout });
-    } catch (err: any) {
-      res.status(400).json({ success: false, message: err.message });
     }
   },
 
@@ -1060,96 +1366,23 @@ export const adminEdupyeController = {
   },
 
   /**
-   * GET /api/admin/edupye-accounts
-   * Aggregated financial, sales and revenue metrics for EduPye
-   */
-  async getEdupyeAccounts(req: Request, res: Response): Promise<void> {
-    try {
-      const [
-        paidTransactions,
-        pendingPayouts,
-        approvedPayouts,
-        disbursedPayouts,
-        totalTuitionEnrollments,
-        totalCourseEnrollments,
-        recentTxList,
-      ] = await Promise.all([
-        TuitionTransaction.find({ status: "paid" }),
-        TeacherPayout.find({ status: "pending_review" }),
-        TeacherPayout.find({ status: "approved" }),
-        TeacherPayout.find({ status: "disbursed" }),
-        TuitionEnrollment.countDocuments({}),
-        Enrollment.countDocuments({}),
-        TuitionTransaction.find({})
-          .sort({ createdAt: -1 })
-          .limit(20)
-          .populate("studentId", "name email studentCode")
-          .populate("providerId", "name email teacherCode")
-          .populate("offeringId", "subject title gradeLevel"),
-      ]);
-
-      const tuitionGross = paidTransactions.reduce((acc, tx) => acc + (tx.grossAmount || 0), 0);
-      const pendingPayoutsAmount = pendingPayouts.reduce((acc, p) => acc + (p.totalAmount || 0), 0);
-      const approvedPayoutsAmount = approvedPayouts.reduce((acc, p) => acc + (p.totalAmount || 0), 0);
-      const disbursedPayoutsAmount = disbursedPayouts.reduce((acc, p) => acc + (p.totalAmount || 0), 0);
-
-      // In platform economics: net margin retained = tuitionGross - disbursedPayoutsAmount
-      const platformNetRevenue = Math.max(0, tuitionGross - disbursedPayoutsAmount);
-
-      res.status(200).json({
-        success: true,
-        summary: {
-          totalGrossRevenue: tuitionGross,
-          platformNetRevenue,
-          totalPaidTransactions: paidTransactions.length,
-          totalEnrollments: totalTuitionEnrollments + totalCourseEnrollments,
-          tuitionEnrollments: totalTuitionEnrollments,
-          courseEnrollments: totalCourseEnrollments,
-          pendingPayoutsAmount,
-          pendingPayoutsCount: pendingPayouts.length,
-          approvedPayoutsAmount,
-          approvedPayoutsCount: approvedPayouts.length,
-          disbursedPayoutsAmount,
-          disbursedPayoutsCount: disbursedPayouts.length,
-          currency: "INR",
-        },
-        recentTransactions: recentTxList.map((tx: any) => ({
-          id: tx._id,
-          receiptNumber: tx.gatewayTransactionId || `TX-${tx._id.toString().slice(-6).toUpperCase()}`,
-          studentName: tx.studentId?.name || "Student",
-          studentEmail: tx.studentId?.email,
-          studentCode: tx.studentId?.studentCode,
-          teacherName: tx.providerId?.name || "Tuition Provider",
-          teacherEmail: tx.providerId?.email,
-          teacherCode: tx.providerId?.teacherCode,
-          subject: tx.offeringId?.subject || tx.offeringId?.title || "Tuition Session",
-          amount: tx.grossAmount || 0,
-          currency: tx.currency || "INR",
-          status: tx.status,
-          paymentMethod: tx.paymentMethod || "UPI / Card",
-          createdAt: tx.createdAt,
-        })),
-        payoutsBreakdown: {
-          pendingReview: { count: pendingPayouts.length, amount: pendingPayoutsAmount },
-          approved: { count: approvedPayouts.length, amount: approvedPayoutsAmount },
-          disbursed: { count: disbursedPayouts.length, amount: disbursedPayoutsAmount },
-        },
-      });
-    } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message });
-    }
-  },
-
-  /**
    * PATCH /api/admin/tuition/users/:id/revoke
    * Revoke tuition mode access and immediately pull from active program rosters
    */
   async revokeTuitionUser(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(String(id))) {
+        res.status(400).json({ success: false, message: "Invalid user id." });
+        return;
+      }
       const user = await User.findById(id);
       if (!user) {
         res.status(404).json({ success: false, message: "User not found." });
+        return;
+      }
+      if (isPlatformAdminAccount(user)) {
+        res.status(403).json({ success: false, message: ADMIN_ACCOUNT_PROTECTED_MESSAGE });
         return;
       }
 
@@ -1158,7 +1391,7 @@ export const adminEdupyeController = {
 
       await TuitionProviderProfile.findOneAndUpdate(
         { userId: user._id },
-        { verificationStatus: "rejected", adminNotes: "Access revoked by admin" }
+        { verificationStatus: "rejected", verificationNotes: "Access revoked by admin" }
       );
 
       // Immediately pull user from active program rosters
@@ -1188,10 +1421,26 @@ export const adminEdupyeController = {
   async restoreTuitionUser(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(String(id))) {
+        res.status(400).json({ success: false, message: "Invalid user id." });
+        return;
+      }
       const user = await User.findById(id);
       if (!user) {
         res.status(404).json({ success: false, message: "User not found." });
         return;
+      }
+      if (isPlatformAdminAccount(user)) {
+        res.status(403).json({ success: false, message: ADMIN_ACCOUNT_PROTECTED_MESSAGE });
+        return;
+      }
+
+      // Restoring an archived account re-opens it (S-03).
+      const wasArchived = String(user.status || "").toLowerCase() === "archived";
+      if (wasArchived) {
+        user.status = "Active";
+        (user as any).archivedAt = null;
+        (user as any).archivedBy = null;
       }
 
       user.tuitionApprovalStatus = "approved";
@@ -1204,13 +1453,22 @@ export const adminEdupyeController = {
 
       await TuitionProviderProfile.findOneAndUpdate(
         { userId: user._id },
-        { verificationStatus: "verified", adminNotes: "Access restored by admin" }
+        { verificationStatus: "verified", verificationNotes: "Access restored by admin" }
       );
+
+      const restoringAdmin = req.user as any;
+      void recordAudit({
+        action: "admin.tuition_user_restored",
+        actor: { userId: restoringAdmin?._id, email: restoringAdmin?.email, kind: "admin" },
+        target: { type: "User", id: user._id },
+        details: { wasArchived },
+      });
 
       res.status(200).json({
         success: true,
-        message: "User tuition access restored successfully.",
+        message: wasArchived ? "Account un-archived and tuition access restored." : "User tuition access restored successfully.",
         tuitionApprovalStatus: user.tuitionApprovalStatus,
+        status: user.status,
       });
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });
@@ -1219,35 +1477,105 @@ export const adminEdupyeController = {
 
   /**
    * DELETE /api/admin/tuition/users/:id
-   * Delete student or teacher account and clean up tuition relationships
+   * S-03 / D-3: archives a student or teacher account. Nothing is deleted: the account is blocked
+   * from signing in, its sessions end, and it is removed from program rosters. Its tuition
+   * history is kept. Restore with PATCH /tuition/users/:id/restore.
    */
-  async deleteTuitionUser(req: Request, res: Response): Promise<void> {
+  async archiveTuitionUser(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(String(id))) {
+        res.status(400).json({ success: false, message: "Invalid user id." });
+        return;
+      }
+      const actor = req.user as any;
       const user = await User.findById(id);
       if (!user) {
         res.status(404).json({ success: false, message: "User not found." });
         return;
       }
+      if (isPlatformAdminAccount(user)) {
+        res.status(403).json({ success: false, message: ADMIN_ACCOUNT_PROTECTED_MESSAGE });
+        return;
+      }
+      if (String(user.status || "").toLowerCase() === "archived") {
+        res.status(409).json({ success: false, message: "This account is already archived." });
+        return;
+      }
 
-      await TuitionProviderProfile.deleteMany({ userId: user._id });
-      await TuitionRequest.deleteMany({ $or: [{ studentId: user._id }, { userId: user._id }] });
+      user.status = "Archived";
+      (user as any).archivedAt = new Date();
+      (user as any).archivedBy = actor?._id || null;
+      user.tuitionApprovalStatus = "revoked";
+      user.tokenVersion = (user.tokenVersion || 0) + 1;
+      await user.save();
 
-      // Pull from all programs
-      await TuitionProgram.updateMany(
-        { teacherIds: user._id },
-        { $pull: { teacherIds: user._id } }
-      );
-      await TuitionProgram.updateMany(
-        { enrolledStudentIds: user._id },
-        { $pull: { enrolledStudentIds: user._id } }
-      );
+      await TuitionProgram.updateMany({ teacherIds: user._id }, { $pull: { teacherIds: user._id } });
+      await TuitionProgram.updateMany({ enrolledStudentIds: user._id }, { $pull: { enrolledStudentIds: user._id } });
 
-      await User.findByIdAndDelete(id);
+      void recordAudit({
+        action: "admin.tuition_user_archived",
+        actor: { userId: actor?._id, email: actor?.email, kind: "admin" },
+        target: { type: "User", id: user._id },
+      });
 
       res.status(200).json({
         success: true,
-        message: "User and associated tuition records deleted successfully.",
+        message: "Account archived. The user can no longer sign in; their records are kept and the account can be restored.",
+        status: user.status,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  },
+
+  /**
+   * DELETE /api/admin/tuition/users/:id/permanent  (Super Admin only, enforced by the route)
+   * S-03 / D-3: permanently deletes an archived student or teacher account and its tuition links.
+   * The account must be archived first; admin and staff accounts can never be deleted here.
+   */
+  async permanentlyDeleteTuitionUser(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(String(id))) {
+        res.status(400).json({ success: false, message: "Invalid user id." });
+        return;
+      }
+      const actor = req.user as any;
+      if (!isSuperAdmin(actor?.adminRole || actor?.role)) {
+        res.status(403).json({ success: false, message: "Only a Super Administrator can permanently delete accounts." });
+        return;
+      }
+      const user = await User.findById(id);
+      if (!user) {
+        res.status(404).json({ success: false, message: "User not found." });
+        return;
+      }
+      if (String(user._id) === String(actor?._id) || isPlatformAdminAccount(user)) {
+        res.status(403).json({ success: false, message: ADMIN_ACCOUNT_PROTECTED_MESSAGE });
+        return;
+      }
+      if (String(user.status || "").toLowerCase() !== "archived") {
+        res.status(409).json({ success: false, message: "Archive the account before deleting it permanently." });
+        return;
+      }
+
+      await TuitionProviderProfile.deleteMany({ userId: user._id });
+      await TuitionRequest.deleteMany({ $or: [{ studentId: user._id }, { userId: user._id }] });
+      await TuitionProgram.updateMany({ teacherIds: user._id }, { $pull: { teacherIds: user._id } });
+      await TuitionProgram.updateMany({ enrolledStudentIds: user._id }, { $pull: { enrolledStudentIds: user._id } });
+      await User.findByIdAndDelete(user._id);
+
+      void recordAudit({
+        action: "admin.tuition_user_deleted_permanently",
+        actor: { userId: actor?._id, email: actor?.email, kind: "admin" },
+        target: { type: "User", id: user._id },
+        details: { studentCode: user.studentCode, teacherCode: user.teacherCode },
+      });
+
+      res.status(200).json({
+        success: true,
+        message: "Account and its tuition records were deleted permanently.",
       });
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });

@@ -1,8 +1,17 @@
 import { Router } from "express";
 import adminPlatformController from "../controllers/admin_platform_controller";
-import { requireAdminOrSuperAdmin } from "../middlewares/admin_module_middleware";
+import { requireAdminOrSuperAdmin, requireModule, ADMIN_MODULES } from "../middlewares/admin_module_middleware";
 
 const router = Router();
+
+// S-04: module permissions enforced on the server.
+router.use("/candidates", requireModule(ADMIN_MODULES.CANDIDATES));
+router.use("/startups", requireModule(ADMIN_MODULES.STARTUPS));
+router.use("/companies", requireModule(ADMIN_MODULES.COMPANIES));
+router.use(
+  "/stats",
+  requireModule(ADMIN_MODULES.CANDIDATES, ADMIN_MODULES.STARTUPS, ADMIN_MODULES.COMPANIES, ADMIN_MODULES.INSTITUTIONS)
+);
 
 // Aggregated Platform Stats
 router.get("/stats", requireAdminOrSuperAdmin, adminPlatformController.getPlatformStats);
@@ -28,12 +37,7 @@ router.patch("/companies/:id/status", requireAdminOrSuperAdmin, adminPlatformCon
 router.put("/companies/:id", requireAdminOrSuperAdmin, adminPlatformController.updateCompanyStatus);
 router.delete("/companies/:id", requireAdminOrSuperAdmin, adminPlatformController.deleteCompany);
 
-// Institutions
-router.get("/institutions", requireAdminOrSuperAdmin, adminPlatformController.getInstitutions);
-router.get("/institutions/stats", requireAdminOrSuperAdmin, adminPlatformController.getInstitutionStats);
-router.patch("/institutions/:id/status", requireAdminOrSuperAdmin, adminPlatformController.updateInstitutionStatus);
-router.put("/institutions/:id", requireAdminOrSuperAdmin, adminPlatformController.updateInstitutionStatus);
-router.delete("/institutions/:id", requireAdminOrSuperAdmin, adminPlatformController.deleteInstitution);
+// EduPye institutions are managed through /api/admin/institutions (Phase 7); the LetGetIn ones were removed.
 
 export default router;
 

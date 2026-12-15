@@ -3,7 +3,7 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import contentController from "../controllers/content_controller";
-import { requireAdminOrSuperAdmin } from "../middlewares/admin_module_middleware";
+import { requireAdminOrSuperAdmin, requireModule, ADMIN_MODULES } from "../middlewares/admin_module_middleware";
 
 const router = Router();
 
@@ -45,18 +45,18 @@ router.get("/:key", contentController.getContentByKey);
 // ============================================================================
 
 // Save landing page draft
-router.put("/landing-page", requireAdminOrSuperAdmin, contentController.saveLandingPageDraft);
+router.put("/landing-page", requireAdminOrSuperAdmin, requireModule(ADMIN_MODULES.CMS), contentController.saveLandingPageDraft);
 
 // Publish landing page live
-router.post("/landing-page/publish", requireAdminOrSuperAdmin, contentController.publishLandingPage);
+router.post("/landing-page/publish", requireAdminOrSuperAdmin, requireModule(ADMIN_MODULES.CMS), contentController.publishLandingPage);
 
 // Reset landing page to default system content
-router.post("/reset", requireAdminOrSuperAdmin, contentController.resetLandingPage);
+router.post("/reset", requireAdminOrSuperAdmin, requireModule(ADMIN_MODULES.CMS), contentController.resetLandingPage);
 
 // Media upload for CMS
 router.post(
   "/upload",
-  requireAdminOrSuperAdmin,
+  requireAdminOrSuperAdmin, requireModule(ADMIN_MODULES.CMS),
   cmsUpload.single("file"),
   (req: Request, res: Response): void => {
     if (!req.file) {
@@ -69,6 +69,6 @@ router.post(
 );
 
 // Update a specific section by key
-router.put("/:key", requireAdminOrSuperAdmin, contentController.updateContentByKey);
+router.put("/:key", requireAdminOrSuperAdmin, requireModule(ADMIN_MODULES.CMS), contentController.updateContentByKey);
 
 export default router;

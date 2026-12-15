@@ -22,8 +22,6 @@ function isTeacherOrAdminUser(user: any): boolean {
     role === "provider" ||
     role === "institution" ||
     role === "company" ||
-    role === "admin" ||
-    role === "super_admin" ||
     Boolean(user.teacherCode)
   );
 }

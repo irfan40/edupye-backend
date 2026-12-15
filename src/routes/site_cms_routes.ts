@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
-import { requireAdminOrSuperAdmin } from "../middlewares/admin_module_middleware";
+import { requireAdminOrSuperAdmin, requireModule, ADMIN_MODULES } from "../middlewares/admin_module_middleware";
 import * as siteCmsCtrl from "../controllers/site_cms_controller";
 
 const cmsUploadDir = path.resolve("uploads", "cms");
@@ -26,6 +26,8 @@ siteCmsPublicRouter.get("/", siteCmsCtrl.getPublicAll);
 siteCmsPublicRouter.get("/:sectionKey", siteCmsCtrl.getPublicByKey);
 
 export const siteCmsAdminRouter = Router();
+// S-04: CMS module permission enforced on the server.
+siteCmsAdminRouter.use(requireModule(ADMIN_MODULES.CMS));
 siteCmsAdminRouter.get("/", requireAdminOrSuperAdmin, siteCmsCtrl.getAdminAll);
 siteCmsAdminRouter.put("/:sectionKey", requireAdminOrSuperAdmin, siteCmsCtrl.updateAdminSection);
 siteCmsAdminRouter.post("/:sectionKey/reset", requireAdminOrSuperAdmin, siteCmsCtrl.resetAdminSection);

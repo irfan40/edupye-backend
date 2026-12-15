@@ -38,6 +38,10 @@ export interface IInstitution extends Document {
   address?: IInstitutionAddress;
   owner: Types.ObjectId;
   status: InstitutionStatus;
+  /** Last EduPye admin decision on the status (approve, reject, suspend, reinstate). */
+  statusChangedAt?: Date;
+  statusChangedBy?: Types.ObjectId;
+  statusReason?: string;
   settings?: IInstitutionSettings;
   createdAt: Date;
   updatedAt: Date;
@@ -113,6 +117,9 @@ const institutionSchema = new Schema<IInstitution>(
       default: "active",
       index: true,
     },
+    statusChangedAt: { type: Date },
+    statusChangedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    statusReason: { type: String, trim: true, maxlength: 1000 },
     settings: {
       allowMemberInvites: { type: Boolean, default: true },
       defaultBatchNaming: { type: String, default: "Batch" },

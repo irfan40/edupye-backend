@@ -16,6 +16,10 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Credential scan (prints locations only, never values)
+        run: npm run scan:credentials
+      - name: Known vulnerabilities in production dependencies
+        run: npm audit --omit=dev --audit-level=high
       - name: Typecheck
         run: npm run typecheck
       - name: Build

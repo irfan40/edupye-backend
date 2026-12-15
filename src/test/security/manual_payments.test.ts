@@ -19,8 +19,6 @@ import FinancialLedger from "../../models/FinancialLedger";
 import PaymentSettings from "../../models/PaymentSettings";
 import PaymentSubmission from "../../models/PaymentSubmission";
 import TuitionRequest from "../../models/TuitionRequest";
-import TuitionEnrollment from "../../models/TuitionEnrollment";
-import TuitionTransaction from "../../models/TuitionTransaction";
 import Institution from "../../models/Institution";
 import { generateSessionToken } from "../../utils/token";
 import { reconcileApprovedPayments } from "../../services/manual_payment_service";
@@ -324,7 +322,9 @@ describe("Manual payments: course submission and verification", () => {
     const ledger = await FinancialLedger.find({ transactionId: `MANUAL-${id}` });
     assert.equal(ledger.length, 1);
     assert.equal(ledger[0].grossAmount, 1000);
-    assert.equal(ledger[0].providerShare, 800);
+    // Course fees go entirely to EduPye (owner decision, 2026-12-14).
+    assert.equal(ledger[0].providerShare, 0);
+    assert.equal(ledger[0].platformShare, 1000);
     assert.equal((await Course.findById(course._id))!.enrollmentCount, 1);
 
     const learning = await request(app)
@@ -467,68 +467,26 @@ describe("Manual payments: screenshot privacy", () => {
 });
 
 // ---------------------------------------------------------------------------
-describe("Manual payments: 1:1 tuition (D11)", () => {
-  async function createTuitionRequest(studentId: mongoose.Types.ObjectId, withAmount = true) {
-    const teacher = await createUser({ userType: "teacher" });
-    return TuitionRequest.create({
-      studentId,
+describe("Manual payments: course fees only (one-to-one tuition removed, programmes only)", () => {
+  it("refuses to quote or take a payment for a tuition request", async () => {
+    await configurePayments();
+    const student = await createStudent();
+    const req = await TuitionRequest.create({
+      studentId: student.user._id,
       subject: "Mathematics",
       classLevel: "Class 10",
       classFormat: "1:1",
       teachingMode: "online",
       status: "teacher_assigned",
-      selectedTeacherId: teacher._id,
-      pricingSnapshot: { studentHourlyRate: 500, teacherHourlyPayoutRate: 350, currency: "INR" },
-      ...(withAmount ? { paymentAmount: 5000, paymentHours: 10 } : {}),
     } as any);
-  }
-
-  it("needs the admin-set amount before payment", async () => {
-    await configurePayments();
-    const student = await createStudent();
-    const req = await createTuitionRequest(student.user._id as mongoose.Types.ObjectId, false);
-    const res = await request(app)
-      .get(`/api/payments/manual/quote?tuitionRequestId=${req._id}`)
-      .set(bearer(student.token));
-    assert.equal(res.status, 409);
-    assert.equal(res.body.code, "AMOUNT_NOT_SET");
-  });
-
-  it("cannot pay for another student's tuition request", async () => {
-    await configurePayments();
-    const owner = await createStudent();
-    const other = await createStudent();
-    const req = await createTuitionRequest(owner.user._id as mongoose.Types.ObjectId);
-    const res = await submit(other.token, { tuitionRequestId: String(req._id), utr: nextUtr(), paymentDate: today() });
-    assert.equal(res.status, 404);
-  });
-
-  it("pending does not enrol; APPROVED activates the enrolment with the admin-set hours", async () => {
-    await configurePayments();
-    const student = await createStudent();
-    const req = await createTuitionRequest(student.user._id as mongoose.Types.ObjectId);
+    const quote = await request(app).get(`/api/payments/manual/quote?tuitionRequestId=${req._id}`).set(bearer(student.token));
+    assert.equal(quote.status, 400, quote.text);
     const res = await submit(student.token, { tuitionRequestId: String(req._id), utr: nextUtr(), paymentDate: today() });
-    assert.equal(res.status, 201, JSON.stringify(res.body));
-    assert.equal(res.body.data.amount, 5000);
-
-    await reconcileApprovedPayments();
-    assert.equal(await TuitionEnrollment.countDocuments({ requestId: req._id }), 0);
-
-    await PaymentSubmission.updateOne({ _id: res.body.data._id }, { status: "APPROVED" });
-    await reconcileApprovedPayments();
-    await reconcileApprovedPayments();
-
-    const enrollments = await TuitionEnrollment.find({ requestId: req._id });
-    assert.equal(enrollments.length, 1);
-    assert.equal(enrollments[0].hoursPurchased, 10);
-    const txn = await TuitionTransaction.findOne({ requestId: req._id });
-    assert.equal(txn?.paymentMethod, "manual_bank_upi");
-    assert.equal(txn?.grossAmount, 5000);
-    assert.equal((await TuitionRequest.findById(req._id))!.status, "enrolled");
+    assert.equal(res.status, 400, res.text);
+    assert.equal(await PaymentSubmission.countDocuments({}), 0);
   });
 });
 
-// ---------------------------------------------------------------------------
 describe("D5: approval gates", () => {
   it("new institutions start pending and cannot invite members until approved", async () => {
     const owner = await createUser({ userType: "institution" });
@@ -596,40 +554,22 @@ describe("D5: approval gates", () => {
     });
   }
 
-  it("unapproved teachers cannot publish paid courses and are queued for review", async () => {
-    const teacher = await createUser({ userType: "teacher" });
-    const token = generateSessionToken(teacher);
-    const course = await draftCourse(teacher._id as mongoose.Types.ObjectId, 999);
-    const res = await request(app).post(`/api/courses/${course._id}/publish`).set(bearer(token)).send({});
-    assert.equal(res.status, 403);
-    assert.equal((await Course.findById(course._id))!.status, "draft");
-    assert.equal((await User.findById(teacher._id))!.providerApprovalStatus, "pending");
-  });
-
-  it("unapproved teachers can still publish free courses", async () => {
-    const teacher = await createUser({ userType: "teacher" });
-    const token = generateSessionToken(teacher);
-    const course = await draftCourse(teacher._id as mongoose.Types.ObjectId, 0);
-    const res = await request(app).post(`/api/courses/${course._id}/publish`).set(bearer(token)).send({});
-    assert.equal(res.status, 200, JSON.stringify(res.body));
-    assert.equal((await Course.findById(course._id))!.status, "published");
-  });
-
-  it("unapproved teachers cannot turn a published free course into a paid one", async () => {
-    const teacher = await createUser({ userType: "teacher" });
-    const token = generateSessionToken(teacher);
-    const course = await draftCourse(teacher._id as mongoose.Types.ObjectId, 0);
-    await Course.updateOne({ _id: course._id }, { status: "published" });
-    const res = await request(app).put(`/api/courses/${course._id}`).set(bearer(token)).send({ price: 500 });
-    assert.equal(res.status, 403);
-    assert.equal((await Course.findById(course._id))!.price, 0);
-  });
-
-  it("approved providers can publish paid courses", async () => {
+  it("teachers cannot create, edit, price or publish courses in the EduPye app (admin only)", async () => {
     const teacher = await createUser({ userType: "teacher", providerApprovalStatus: "approved" });
-    const token = generateSessionToken(teacher);
+    const auth = bearer(generateSessionToken(teacher));
     const course = await draftCourse(teacher._id as mongoose.Types.ObjectId, 999);
-    const res = await request(app).post(`/api/courses/${course._id}/publish`).set(bearer(token)).send({});
-    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const attempts = [
+      request(app).post("/api/courses").set(auth).send({ title: "Mine", price: 10 }),
+      request(app).put(`/api/courses/${course._id}`).set(auth).send({ price: 1 }),
+      request(app).delete(`/api/courses/${course._id}`).set(auth),
+      request(app).post(`/api/courses/${course._id}/publish`).set(auth).send({}),
+      request(app).post(`/api/courses/${course._id}/sections`).set(auth).send({ title: "S2" }),
+      request(app).post("/api/courses/upload-asset").set(auth),
+    ];
+    const results = await Promise.all(attempts);
+    results.forEach((res, i) => assert.equal(res.status, 404, `attempt ${i} -> ${res.status}`));
+    const stored = await Course.findById(course._id).lean();
+    assert.equal(stored!.status, "draft");
+    assert.equal(stored!.price, 999);
   });
 });

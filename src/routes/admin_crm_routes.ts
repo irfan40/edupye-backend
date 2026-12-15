@@ -1,8 +1,10 @@
 import { Router } from "express";
 import adminCrmController from "../controllers/admin_crm_controller";
-import { requireAdminOrSuperAdmin } from "../middlewares/admin_module_middleware";
+import { requireAdminOrSuperAdmin, requireModule, ADMIN_MODULES } from "../middlewares/admin_module_middleware";
 
 const router = Router();
+// S-04: module permission enforced on the server.
+router.use(requireModule(ADMIN_MODULES.ACMASO, ADMIN_MODULES.CUREMASO));
 
 // Parties (Customers, Suppliers, CRM Leads)
 router.get("/parties", requireAdminOrSuperAdmin, adminCrmController.getParties);

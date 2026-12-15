@@ -4,6 +4,7 @@ import url from "url";
 import mongoose from "mongoose";
 import User from "../models/User";
 import { verifySessionToken } from "../utils/token";
+import { isAdminAccount } from "../utils/admin_roles";
 import { isSessionStillValid } from "../utils/session";
 import {
   verifySessionAccess,
@@ -128,8 +129,9 @@ export function setupClassroomSignallingServer(server: HttpServer): WebSocketSer
 
         // S-19: reject locked / inactive users and revoked sessions (demo guests have no User record)
         if (mongoose.Types.ObjectId.isValid(userId)) {
-          const sessionUser = await User.findById(userId).select("status tokenVersion isSuspended").lean();
-          if (sessionUser && !isSessionStillValid(sessionUser as any, sessionPayload.tv)) {
+          const sessionUser = await User.findById(userId).select("status tokenVersion isSuspended adminRole role").lean();
+          // Admin-application accounts never join EduPye classrooms (owner decision, 2026-12-14).
+          if (sessionUser && (!isSessionStillValid(sessionUser as any, sessionPayload.tv) || isAdminAccount(sessionUser as any))) {
             socket.write("HTTP/1.1 401 Unauthorized: Session Revoked\r\n\r\n");
             socket.destroy();
             return;

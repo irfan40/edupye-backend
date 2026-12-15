@@ -91,7 +91,7 @@ export interface ITuitionRequest extends Document {
   requestedSlot?: IRequestedSlot;
   studentNotes?: string;
   providerResponseNotes?: string;
-  feeAmount: number;
+  feeAmount: number | null;
   currency: string;
   timezone: string;
   pricingSnapshot?: ITuitionPricingSnapshot;
@@ -101,10 +101,6 @@ export interface ITuitionRequest extends Document {
     changedAt: Date;
     note?: string;
   }>;
-  /** Set by the admin application: exact INR amount the student must pay (manual payment). */
-  paymentAmount?: number;
-  /** Set by the admin application: tuition hours purchased by that payment. */
-  paymentHours?: number;
   simulationPaymentToken?: string;
   simulationTransactionId?: string;
   enrollmentId?: mongoose.Types.ObjectId;
@@ -294,10 +290,10 @@ const tuitionRequestSchema = new Schema<ITuitionRequest>(
       type: String,
       trim: true,
     },
+    // Copied from the offering fee that EduPye set; null when EduPye has not set it yet.
     feeAmount: {
       type: Number,
-      required: true,
-      default: 0,
+      default: null,
       min: 0,
     },
     currency: {
@@ -308,9 +304,6 @@ const tuitionRequestSchema = new Schema<ITuitionRequest>(
       type: String,
       default: "Asia/Kolkata",
     },
-    // Manual payment terms, set by the admin application before the student pays
-    paymentAmount: { type: Number, min: 0 },
-    paymentHours: { type: Number, min: 0 },
     pricingSnapshot: {
       studentHourlyRate: { type: Number, min: 0 },
       teacherHourlyPayoutRate: { type: Number, min: 0 },

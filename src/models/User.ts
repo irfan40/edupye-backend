@@ -41,6 +41,8 @@ export interface IUser extends Document {
   designation?: string;
   passwordHash?: string;
   lockoutReason?: string;
+  archivedAt?: Date | null;
+  archivedBy?: mongoose.Types.ObjectId | null;
   createdBy?: mongoose.Types.ObjectId | string | null;
   createdById?: number | null;
   createdByName?: string;
@@ -64,6 +66,9 @@ export interface IUser extends Document {
   tuitionApprovalStatus?: "none" | "pending" | "approved" | "rejected" | "revoked" | "suspended";
   /** Set by the admin application. "approved" is required to publish PAID courses. */
   providerApprovalStatus?: "none" | "pending" | "approved" | "rejected";
+  providerReviewedAt?: Date | null;
+  providerReviewedBy?: mongoose.Types.ObjectId | null;
+  providerReviewNote?: string | null;
   issuePermanentTuitionCode(): string;
   language?: string;
   status?: string;
@@ -181,6 +186,10 @@ const userSchema = new Schema<IUser>(
       default: "none",
       index: true,
     },
+    // Phase 3: who decided the provider approval, when, and why (reason required to reject).
+    providerReviewedAt: { type: Date, default: null },
+    providerReviewedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    providerReviewNote: { type: String, trim: true, maxlength: 1000, default: null },
 
     tuitionApprovalStatus: {
       type: String,
@@ -224,6 +233,9 @@ const userSchema = new Schema<IUser>(
     designation: { type: String, default: null },
     passwordHash: { type: String, default: null },
     lockoutReason: { type: String, default: null },
+    // S-03: set when an admin archives the account (status "Archived"); cleared on restore.
+    archivedAt: { type: Date, default: null },
+    archivedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
     createdBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
     createdById: { type: Number, default: null },
     createdByName: { type: String, default: "System" },

@@ -15,6 +15,24 @@ const generateSlug = (title: string): string => {
   return `${baseSlug || "course"}-${randomSuffix}`;
 };
 
+/** Teacher-side refusal while an EduPye admin takedown lock is set (owner decision, Phase 4). */
+const assertNotAdminLocked = (course: ICourse): void => {
+  if (course.adminLock?.lockedAt) {
+    const reason = course.adminLock.reason ? ` Reason: ${course.adminLock.reason}` : "";
+    const err: any = new Error(
+      `Forbidden: EduPye has taken this course off the marketplace, so it cannot be published from your account.${reason} You can still edit it; contact EduPye to publish it again.`
+    );
+    err.statusCode = 403;
+    err.code = "COURSE_LOCKED_BY_ADMIN";
+    throw err;
+  }
+};
+
+/** Options for calls made by the EduPye admin app on the owner's behalf. */
+export interface CourseActorOptions {
+  actingAsAdmin?: boolean;
+}
+
 export const PAID_COURSE_APPROVAL_MESSAGE =
   "Forbidden: Your account must be approved by EduPye before you can publish paid courses. Your request has been sent for review; you can still publish free courses.";
 
@@ -180,7 +198,8 @@ export const getCourseById = async (
 export const updateCourse = async (
   courseId: string,
   providerId: string,
-  input: UpdateCourseInput
+  input: UpdateCourseInput,
+  options: CourseActorOptions = {}
 ): Promise<ICourse> => {
   if (!mongoose.Types.ObjectId.isValid(courseId)) {
     throw new Error("Invalid course ID");
@@ -210,6 +229,10 @@ export const updateCourse = async (
     course.instalmentFrequencyDays = Math.max(7, input.instalmentFrequencyDays);
   if (input.status !== undefined && ["draft", "published", "archived"].includes(input.status)) {
     course.status = input.status;
+  }
+
+  if (!options.actingAsAdmin && course.status === "published" && course.isModified("status")) {
+    assertNotAdminLocked(course);
   }
 
   // Publishing a paid course, or making a published course paid, needs an approved provider.
@@ -250,7 +273,8 @@ export const deleteCourse = async (courseId: string, providerId: string): Promis
 export const togglePublishCourse = async (
   courseId: string,
   providerId: string,
-  targetStatus?: CourseStatus
+  targetStatus?: CourseStatus,
+  options: CourseActorOptions = {}
 ): Promise<ICourse> => {
   if (!mongoose.Types.ObjectId.isValid(courseId)) {
     throw new Error("Invalid course ID");
@@ -268,6 +292,7 @@ export const togglePublishCourse = async (
   const nextStatus = targetStatus || (course.status === "published" ? "draft" : "published");
 
   if (nextStatus === "published") {
+    if (!options.actingAsAdmin) assertNotAdminLocked(course);
     const totalLessons = course.sections.reduce(
       (sum, sec) => sum + (sec.lessons?.length || 0),
       0

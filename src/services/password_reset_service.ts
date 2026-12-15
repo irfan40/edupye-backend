@@ -104,6 +104,67 @@ export async function requestPasswordReset(rawEmail: unknown, requestedIp?: stri
   });
 }
 
+/** S-02: accounts created by an admin get a one-time "set your password" link that lasts longer. */
+export const SETUP_TOKEN_TTL_MS = 72 * 60 * 60 * 1000;
+
+const buildSetupEmail = (name: string, link: string) => {
+  const greeting = name ? `Hello ${name},` : "Hello,";
+  const text = [
+    greeting,
+    "",
+    "An EduPye account has been created for you.",
+    "Open this link within 72 hours to choose your password (it can be used once):",
+    link,
+    "",
+    "If you were not expecting this, you can ignore this e-mail.",
+    "",
+    "EduPye",
+  ].join("\n");
+  const html = `<p>${escapeHtml(greeting)}</p>
+<p>An EduPye account has been created for you.</p>
+<p><a href="${escapeHtml(link)}">Choose your password</a></p>
+<p>This link is valid for 72 hours and can be used once.</p>
+<p>If you were not expecting this, you can ignore this e-mail.</p>
+<p>EduPye</p>`;
+  return { subject: "Set up your EduPye account", text, html };
+};
+
+/**
+ * Creates a one-time password-setup link for an account an admin has just created and e-mails it.
+ * Returns true when the link was created and handed to the mailer; false when no link could be built.
+ * The link uses the same reset page and token store as self-service reset.
+ */
+export async function sendPasswordSetupLink(
+  user: { _id: any; email: string; name?: string },
+  actor?: { userId?: any; email?: string }
+): Promise<boolean> {
+  const frontendBase = getFrontendBase();
+  if (!frontendBase) {
+    console.error("[password-setup] FRONTEND_URL is not set; cannot build a setup link.");
+    return false;
+  }
+
+  const token = crypto.randomBytes(32).toString("base64url");
+  await PasswordResetToken.deleteMany({ user: user._id, usedAt: null });
+  await PasswordResetToken.create({
+    user: user._id,
+    tokenHash: hashResetToken(token),
+    expiresAt: new Date(Date.now() + SETUP_TOKEN_TTL_MS),
+  });
+
+  void recordAudit({
+    action: "auth.password_setup_link_issued",
+    actor: { userId: actor?.userId, email: actor?.email, kind: "admin" },
+    target: { type: "User", id: user._id },
+  });
+
+  const link = `${frontendBase}/reset-password?token=${encodeURIComponent(token)}`;
+  void sendMail({ to: user.email, ...buildSetupEmail(user.name || "", link) }).catch((err) => {
+    console.error("[password-setup] Could not send setup e-mail:", err instanceof Error ? err.message : err);
+  });
+  return true;
+}
+
 /** Sets a new password from a valid, unused, unexpired reset token. */
 export async function resetPasswordWithToken(rawToken: unknown, newPassword: unknown): Promise<void> {
   const token = typeof rawToken === "string" ? rawToken.trim() : "";

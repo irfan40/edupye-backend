@@ -1,9 +1,11 @@
 import { Router } from "express";
 import adminTaskController from "../controllers/admin_task_controller";
-import { requireAdminAuth } from "../middlewares/admin_module_middleware";
+import { requireAdminAuth, requireModule, ADMIN_MODULES } from "../middlewares/admin_module_middleware";
 
 const router = Router();
 router.use(requireAdminAuth);
+// S-04: module permission enforced on the server.
+router.use(requireModule(ADMIN_MODULES.TASKMITE));
 
 // Root-level task endpoints (when mounted at /api/tasks)
 router.get("/", adminTaskController.getTasks);

@@ -12,6 +12,7 @@ import CombinedStudyMessage, { ICombinedStudyMessage, CombinedStudyMessageType }
 import LiveClassSession from "../models/LiveClassSession";
 import SessionRecording from "../models/SessionRecording";
 import { generateSessionToken } from "../utils/token";
+import { buildProgrammeClasses, ProgrammeClass } from "../services/programme_classes_service";
 import { DEFAULT_SCHEDULE_TIMEZONE, isValidTimeZone, resolveTimeZone, zonedParts, zonedTimeToUtc } from "../utils/timezone";
 
 /**
@@ -189,14 +190,10 @@ export async function codeLogin(req: Request, res: Response): Promise<void> {
       const userIdStr = user._id.toString();
       const isEnrolledStudent = program.enrolledStudentIds.some((id: any) => (id._id ? id._id.toString() : id.toString()) === userIdStr);
       const isAssignedTeacher = program.teacherIds.some((id: any) => (id._id ? id._id.toString() : id.toString()) === userIdStr);
-      const isAdminUser =
-        user.userType === "institution" ||
-        user.role === "institution" ||
-        user.role === "admin" ||
-        user.role === "super_admin" ||
-        Boolean(user.adminRole);
+      // Admin-application accounts never use EduPye tuition code sign-in (owner decision, 2026-12-14).
+      const isInstitutionUser = user.userType === "institution" || user.role === "institution";
 
-      if (!isEnrolledStudent && !isAssignedTeacher && !isAdminUser) {
+      if (!isEnrolledStudent && !isAssignedTeacher && !isInstitutionUser) {
         res.status(403).json({
           success: false,
           message: "User is not enrolled or assigned to this tuition program.",
@@ -210,7 +207,7 @@ export async function codeLogin(req: Request, res: Response): Promise<void> {
         code: program.code,
         subject: program.subject,
         grade: program.grade,
-        roleInProgram: isAssignedTeacher || isAdminUser ? "teacher" : "student",
+        roleInProgram: isAssignedTeacher || isInstitutionUser ? "teacher" : "student",
       };
     }
 
@@ -351,14 +348,10 @@ export async function getProgramRoster(req: Request, res: Response): Promise<voi
     const userIdStr = userId.toString();
     const isEnrolled = program.enrolledStudentIds.some((s: any) => (s._id || s).toString() === userIdStr);
     const isTeacher = program.teacherIds.some((t: any) => (t._id || t).toString() === userIdStr);
-    const isAdmin =
-      (req.user as any)?.role === "institution" ||
-      (req.user as any)?.userType === "institution" ||
-      (req.user as any)?.role === "admin" ||
-      (req.user as any)?.role === "super_admin" ||
-      Boolean((req.user as any)?.adminRole);
+    const isInstitutionUser =
+      (req.user as any)?.role === "institution" || (req.user as any)?.userType === "institution";
 
-    if (!isEnrolled && !isTeacher && !isAdmin) {
+    if (!isEnrolled && !isTeacher && !isInstitutionUser) {
       res.status(403).json({
         success: false,
         message: "Unauthorized: You are not a participant in this tuition program.",
@@ -371,7 +364,7 @@ export async function getProgramRoster(req: Request, res: Response): Promise<voi
       enrichStudents(program.enrolledStudentIds, program.grade),
     ]);
 
-    const userRoleStr = isTeacher || isAdmin ? "teacher" : "student";
+    const userRoleStr = isTeacher || isInstitutionUser ? "teacher" : "student";
 
     res.status(200).json({
       success: true,
@@ -812,108 +805,6 @@ function validateScheduleSlots(
 }
 
 /**
- * 7. POST /api/tuition/programs
- * Creates a new tuition program (available to teachers & admins)
- */
-export async function createTuitionProgram(req: Request, res: Response): Promise<void> {
-  try {
-    const userId = getAuthUserId(req);
-    const { title, subject, grade, description, schedule, teacherIds, enrolledStudentIds, maxCapacity, startDate, endDate } = req.body;
-    let timezone: string;
-    try {
-      timezone = resolveTimeZone(req.body.timezone);
-    } catch (tzErr: any) {
-      res.status(400).json({ success: false, message: tzErr.message });
-      return;
-    }
-
-    if (!userId) {
-      res.status(401).json({ success: false, message: "Authentication required." });
-      return;
-    }
-
-    // F-08: only teachers / tuition providers / institutions / admins may create programmes,
-    // and only admins or institutions may assign them to other teachers.
-    const u = req.user as any;
-    const tags = [u?.role, u?.userType, u?.activeRole, ...(Array.isArray(u?.roles) ? u.roles : [])]
-      .filter(Boolean)
-      .map((r: any) => String(r).toLowerCase());
-    const isAdmin = Boolean(u?.adminRole) || tags.some((t) => t === "admin" || t === "super_admin");
-    const isInstitution = tags.includes("institution");
-    const isTeacher = tags.some((t) => ["teacher", "tuition_provider", "provider"].includes(t));
-    if (!isAdmin && !isInstitution && !isTeacher) {
-      res.status(403).json({ success: false, message: "Only teachers, tuition providers or administrators can create programmes." });
-      return;
-    }
-
-    if (!title || !subject || typeof title !== "string" || typeof subject !== "string") {
-      res.status(400).json({ success: false, message: "Title and subject are required." });
-      return;
-    }
-
-    const idList = (v: unknown): string[] | null => {
-      if (v === undefined || v === null) return [];
-      if (!Array.isArray(v)) return null;
-      return v.every((id) => mongoose.isValidObjectId(id)) ? v.map(String) : null;
-    };
-    const requestedTeachers = idList(teacherIds);
-    const requestedStudents = idList(enrolledStudentIds);
-    if (!requestedTeachers || !requestedStudents) {
-      res.status(400).json({ success: false, message: "teacherIds and enrolledStudentIds must be arrays of valid ids." });
-      return;
-    }
-
-    let assignedTeacherIds: string[];
-    if (isAdmin || isInstitution) {
-      assignedTeacherIds = requestedTeachers.length > 0 ? requestedTeachers : [userId];
-    } else {
-      if (requestedTeachers.some((id) => id !== userId)) {
-        res.status(403).json({ success: false, message: "You can only create programmes that you teach." });
-        return;
-      }
-      assignedTeacherIds = [userId];
-    }
-    const assignedTeachers = assignedTeacherIds.map((id) => new mongoose.Types.ObjectId(id));
-
-    let scheduleSlots: Array<{ day: string; startTime: string; endTime: string }> = [];
-    if (schedule !== undefined && schedule !== null) {
-      if (!Array.isArray(schedule)) {
-        res.status(400).json({ success: false, message: "Schedule must be an array of schedule slots." });
-        return;
-      }
-      const checked = validateScheduleSlots(schedule);
-      if (checked.error !== undefined) {
-        res.status(400).json({ success: false, message: checked.error });
-        return;
-      }
-      scheduleSlots = checked.slots;
-    }
-
-    const program = await TuitionProgram.create({
-      title: title.trim(),
-      subject: subject.trim(),
-      grade: grade?.trim(),
-      description: description?.trim(),
-      schedule: scheduleSlots,
-      timezone,
-      teacherIds: assignedTeachers,
-      enrolledStudentIds: requestedStudents.map((id) => new mongoose.Types.ObjectId(id)),
-      maxCapacity: maxCapacity || 30,
-      startDate: startDate ? new Date(startDate) : undefined,
-      endDate: endDate ? new Date(endDate) : undefined,
-      status: "active",
-    });
-
-    res.status(201).json({
-      success: true,
-      program,
-    });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message || "Failed to create tuition program." });
-  }
-}
-
-/**
  * 8. POST /api/tuition/requests/program-access
  * Authenticated student or teacher requests tuition access (sets tuitionApprovalStatus to 'pending')
  */
@@ -1181,69 +1072,6 @@ export async function requestProgramEnrollment(req: Request, res: Response): Pro
 }
 
 /**
- * 9. POST /api/tuition/admin/requests/:requestId/approve-program-access
- * Platform admin approves tuition access request, issues permanent code, and optionally enrolls in a TuitionProgram
- */
-export async function approveProgramAccess(req: Request, res: Response): Promise<void> {
-  try {
-    const requestId = getParam(req.params.requestId);
-    const { userId: bodyUserId, programId } = req.body;
-
-    // Target user can be provided directly or found via requestId
-    const targetUserId = bodyUserId || (mongoose.Types.ObjectId.isValid(requestId) ? requestId : undefined);
-    if (!targetUserId) {
-      res.status(400).json({ success: false, message: "Target userId is required for approval." });
-      return;
-    }
-
-    const user = await User.findById(targetUserId);
-    if (!user) {
-      res.status(404).json({ success: false, message: "Target user not found." });
-      return;
-    }
-
-    // Issue permanent tuition code and mark approved
-    const code = user.issuePermanentTuitionCode();
-    await user.save();
-
-    // Optionally assign/enroll in TuitionProgram
-    let program: any = null;
-    if (programId && mongoose.Types.ObjectId.isValid(programId)) {
-      program = await TuitionProgram.findById(programId);
-      if (program) {
-        const isTeacher =
-          user.userType === "teacher" ||
-          user.userType === "tuition_provider" ||
-          user.activeRole === "teacher" ||
-          user.activeRole === "tuition_provider";
-
-        if (isTeacher) {
-          if (!program.teacherIds.some((id: any) => id.toString() === user._id.toString())) {
-            program.teacherIds.push(user._id);
-          }
-        } else {
-          if (!program.enrolledStudentIds.some((id: any) => id.toString() === user._id.toString())) {
-            program.enrolledStudentIds.push(user._id);
-          }
-        }
-        await program.save();
-      }
-    }
-
-    res.status(200).json({
-      success: true,
-      message: "Permanent tuition code issued and tuition access approved.",
-      code,
-      tuitionApprovalStatus: "approved",
-      user,
-      program,
-    });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message || "Failed to approve tuition access." });
-  }
-}
-
-/**
  * 10. GET /api/tuition/my-schedule
  * Returns expanded upcoming schedule occurrences for all active programs enrolled/assigned to the authenticated user.
  */
@@ -1292,96 +1120,20 @@ export async function getMySchedule(req: Request, res: Response): Promise<void> 
       }
     }
 
-    const DAY_MAP: Record<string, number> = {
-      sunday: 0,
-      sun: 0,
-      monday: 1,
-      mon: 1,
-      tuesday: 2,
-      tue: 2,
-      wednesday: 3,
-      wed: 3,
-      thursday: 4,
-      thu: 4,
-      friday: 5,
-      fri: 5,
-      saturday: 6,
-      sat: 6,
-    };
-
-    const parseTimeString = (timeStr: string) => {
-      const clean = (timeStr || "").trim();
-      const isPM = /pm$/i.test(clean);
-      const isAM = /am$/i.test(clean);
-      const parts = clean.replace(/am|pm/i, "").trim().split(":");
-      let hours = parseInt(parts[0], 10) || 0;
-      const minutes = parseInt(parts[1], 10) || 0;
-      if (isPM && hours < 12) hours += 12;
-      if (isAM && hours === 12) hours = 0;
-      return { hours, minutes };
-    };
-
     const now = new Date();
-    const sessions: any[] = [];
-    const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
+    const sessions: ProgrammeClass[] = [];
     for (const program of myPrograms) {
-      if (!program.schedule || !Array.isArray(program.schedule)) continue;
-      // Slots are wall-clock times in the programme's own timezone (SCH-006).
+      // Classes from the start of today to 30 days ahead, counted in the programme's timezone (SCH-006),
+      // with teachers' cancellations and reschedules applied.
       const timezone = isValidTimeZone(program.timezone) ? program.timezone : DEFAULT_SCHEDULE_TIMEZONE;
       const today = zonedParts(now, timezone);
-
-      // Expand the next 30 days, counted in the programme's timezone (offset 0 to 30)
-      for (let offset = 0; offset <= 30; offset++) {
-        const day = new Date(Date.UTC(today.year, today.month - 1, today.day + offset));
-        const y = day.getUTCFullYear();
-        const m = day.getUTCMonth() + 1;
-        const d = day.getUTCDate();
-        const targetDayOfWeek = day.getUTCDay();
-        const dateIsoString = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`; // "YYYY-MM-DD"
-        const dayName = dayNames[targetDayOfWeek];
-
-        for (const slot of program.schedule) {
-          const slotDayKey = (slot.day || "").toLowerCase().trim();
-          const mappedDay = DAY_MAP[slotDayKey];
-          if (mappedDay === undefined || mappedDay !== targetDayOfWeek) continue;
-
-          const startParsed = parseTimeString(slot.startTime);
-          const endParsed = parseTimeString(slot.endTime);
-          const startDateTime = zonedTimeToUtc(y, m, d, startParsed.hours, startParsed.minutes, timezone);
-          const endDateTime = zonedTimeToUtc(y, m, d, endParsed.hours, endParsed.minutes, timezone);
-
-          // 15-minute buffer before scheduled start and after scheduled end
-          const joinWindowStart = new Date(startDateTime.getTime() - 15 * 60 * 1000);
-          const joinWindowEnd = new Date(endDateTime.getTime() + 15 * 60 * 1000);
-
-          const canJoinNow = now >= joinWindowStart && now <= joinWindowEnd;
-          const isPast = now > joinWindowEnd;
-
-          sessions.push({
-            id: `${program._id}_${dateIsoString}_${slot.startTime.replace(/[^a-zA-Z0-9]/g, "")}`,
-            programId: program._id.toString(),
-            programCode: program.code,
-            programTitle: program.title,
-            subject: program.subject,
-            grade: program.grade,
-            date: dateIsoString,
-            dayOfWeek: dayName,
-            startTime: slot.startTime,
-            endTime: slot.endTime,
-            timezone,
-            startDateTime: startDateTime.toISOString(),
-            endDateTime: endDateTime.toISOString(),
-            liveRoomUrl: `/live/${encodeURIComponent(program.code)}`,
-            canJoinNow,
-            status: canJoinNow ? "live" : isPast ? "completed" : "scheduled",
-          });
-        }
-      }
+      const from = zonedTimeToUtc(today.year, today.month, today.day, 0, 0, timezone);
+      const to = new Date(zonedTimeToUtc(today.year, today.month, today.day + 31, 0, 0, timezone).getTime() - 1);
+      sessions.push(...buildProgrammeClasses(program, { from, to, now }));
     }
 
     // Sort chronologically
-    sessions.sort((a, b) => new Date(a.startDateTime).getTime() - new Date(b.startDateTime).getTime());
+    sessions.sort((a, b) => a.startDateTime.localeCompare(b.startDateTime));
 
     res.status(200).json({
       success: true,
@@ -1424,14 +1176,12 @@ export async function getProgramRecordings(req: Request, res: Response): Promise
     }
 
     const user = await User.findById(userId);
-    const userRole = (user?.role || (user as any)?.activeRole || "").toLowerCase();
-    const isAdmin = userRole === "admin" || userRole === "super_admin";
     const userObjIdStr = user?._id.toString();
 
     const isEnrolled = program.enrolledStudentIds.some((id: any) => id.toString() === userObjIdStr);
     const isTeacher = program.teacherIds.some((id: any) => id.toString() === userObjIdStr);
 
-    if (!isAdmin && !isEnrolled && !isTeacher) {
+    if (!isEnrolled && !isTeacher) {
       res.status(403).json({
         success: false,
         message: "You must be enrolled or assigned as an instructor to access program recordings.",

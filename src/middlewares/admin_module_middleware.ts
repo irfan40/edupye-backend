@@ -3,39 +3,11 @@ import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import User, { IUser } from "../models/User";
 import { getJwtSecret } from "../utils/token";
+import { isBlockedAccountStatus } from "../utils/session";
 
-export function isSuperAdmin(role?: string): boolean {
-  if (!role) return false;
-  const r = role.trim().toLowerCase();
-  return r === "super admin" || r === "super_admin" || r === "platform super admin";
-}
-
-export function isAdmin(role?: string): boolean {
-  if (!role) return false;
-  const r = role.trim().toLowerCase();
-  return r === "admin" || r === "general admin" || r === "administrator";
-}
-
-export function isTuitionOperationsAdmin(role?: string): boolean {
-  if (!role) return false;
-  const r = role.trim().toLowerCase();
-  return r === "tuition operations admin" || r === "tuition admin" || r === "tuition_admin";
-}
-
-export function isStaff(role?: string): boolean {
-  if (!role) return false;
-  const r = role.trim().toLowerCase();
-  return (
-    // "user" is the default role of every platform account and must never count as staff.
-    r === "staff" ||
-    r === "operations staff" ||
-    r === "manager" ||
-    r === "hr" ||
-    r === "finance" ||
-    r === "marketing" ||
-    r === "support"
-  );
-}
+// Role helpers live in utils/admin_roles so the EduPye app guards can share them without an import cycle.
+import { isSuperAdmin, isAdmin, isTuitionOperationsAdmin, isStaff } from "../utils/admin_roles";
+export { isSuperAdmin, isAdmin, isTuitionOperationsAdmin, isStaff };
 
 export function generateToken(user: any): string {
   const secret = getJwtSecret();
@@ -69,6 +41,13 @@ export async function verifyAuth(
   next: NextFunction
 ): Promise<void> {
   try {
+    // Already verified earlier in this request (e.g. by a module gate before the role guard).
+    if (res.locals.adminAuthUser) {
+      req.user = res.locals.adminAuthUser;
+      next();
+      return;
+    }
+
     const authHeader = req.headers.authorization;
     let token: string | null = null;
 
@@ -143,6 +122,15 @@ export async function verifyAuth(
       return;
     }
 
+    // S-03: archived (and any other blocked) accounts cannot use the admin app.
+    if (isBlockedAccountStatus(user.status)) {
+      res.status(403).json({
+        success: false,
+        message: "This account is not active. Please contact an administrator.",
+      });
+      return;
+    }
+
     // Check tokenVersion for immediate session revocation
     {
       if (decoded.tokenVersion !== (user.tokenVersion ?? 0)) {
@@ -156,6 +144,7 @@ export async function verifyAuth(
     }
 
     req.user = user;
+    res.locals.adminAuthUser = user;
     res.locals.auditAdmin = true; // F-10: admin writes are recorded by auditAdminWrites
     next();
   } catch (err: any) {
@@ -229,66 +218,76 @@ async function requireAdminRole(
 }
 
 /**
- * Module Access Authorization Middleware
- * Enforces server-side permissions for specific modules.
- * - Super Admin and Admin have access across all business modules.
- * - Tuition Operations Admin has access to allowedModules (e.g. 1, 2, 3, 4, 5, 33).
- * - Staff accounts must have target module ID in allowedModules array.
+ * S-04: server-side module permissions. This mirrors the admin app's
+ * `utils/permission.utils.ts#getEffectiveAllowedModules` so the server enforces exactly
+ * what the UI shows:
+ *  - Super Admin: every module.
+ *  - An account with a non-empty `allowedModules` list: only those modules.
+ *  - Tuition Operations Admin without a list: Dashboard, Profile, Calendar, Reports, Settings, EduPye Academy.
+ *  - Admin without a list: every module.
+ *  - Anyone else (staff) without a list: Dashboard, Profile, Calendar, Reports, Settings.
+ * Module gates only narrow access; the role guards on each route still apply.
  */
-export function requireModuleAccess(moduleId: number) {
+export const ADMIN_MODULES = {
+  DASHBOARD: 1,
+  CMS: 7,
+  USER_MANAGEMENT: 9,
+  CUREMASO: 10,
+  TASKMITE: 17,
+  EDUPYE_ACADEMY: 33,
+  STARTUPS: 38,
+  COMPANIES: 39,
+  INSTITUTIONS: 40,
+  ACMASO: 50,
+  CANDIDATES: 51,
+} as const;
+
+const DEFAULT_STAFF_MODULE_IDS = [1, 2, 3, 4, 5];
+const DEFAULT_TUITION_ADMIN_MODULE_IDS = [1, 2, 3, 4, 5, 33];
+/** CMS sub-pages; holding the CMS module (7) grants them too. */
+const CMS_SUBMODULE_IDS = [55, 56, 57, 58];
+
+export function getEffectiveModuleIds(user: any): number[] | "all" {
+  if (!user) return [];
+  const role = String(user.adminRole || user.role || "").trim().toLowerCase();
+  if (isSuperAdmin(role)) return "all";
+  if (Array.isArray(user.allowedModules) && user.allowedModules.length > 0) {
+    return user.allowedModules.map((id: unknown) => Number(id)).filter((id: number) => Number.isFinite(id));
+  }
+  const department = String(user.department || "").toLowerCase();
+  if (role.includes("tuition") || department.includes("tuition")) return DEFAULT_TUITION_ADMIN_MODULE_IDS;
+  if (isAdmin(role)) return "all";
+  return DEFAULT_STAFF_MODULE_IDS;
+}
+
+export function hasModuleAccess(user: any, moduleId: number): boolean {
+  const allowed = getEffectiveModuleIds(user);
+  if (allowed === "all") return true;
+  if (CMS_SUBMODULE_IDS.includes(moduleId) && allowed.includes(ADMIN_MODULES.CMS)) return true;
+  return allowed.includes(moduleId);
+}
+
+/**
+ * Requires a verified admin session holding at least one of the given modules.
+ * Use before or after a role guard; the session is verified only once per request.
+ */
+export function requireModule(...moduleIds: number[]) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     await verifyAuth(req, res, () => {
-      const user = req.user;
-      if (!user) {
-        res.status(401).json({
-          success: false,
-          message: "Authentication required. No user context found.",
-        });
-        return;
-      }
-
-      const userRole = user.adminRole || user.role;
-
-      // Super Admin and Admin retain system-wide permissions
-      if (isSuperAdmin(userRole) || isAdmin(userRole)) {
-        next();
-        return;
-      }
-
-      // Tuition Operations Admin or Staff accounts
-      if (isTuitionOperationsAdmin(userRole) || isStaff(userRole)) {
-        const targetId = Number(moduleId);
-
-        if (Array.isArray(user.allowedModules)) {
-          if (user.allowedModules.includes(targetId)) {
-            next();
-            return;
-          }
-          res.status(403).json({
-            success: false,
-            message: `Access denied: Your account does not have permission to access module ${targetId}.`,
-          });
-          return;
-        }
-
-        const legacyDefaultModules = [1, 2, 3, 4, 5];
-        if (legacyDefaultModules.includes(targetId)) {
-          next();
-          return;
-        }
-
+      if (!req.user || !moduleIds.some((id) => hasModuleAccess(req.user, id))) {
         res.status(403).json({
           success: false,
-          message: `Access denied: Module permissions have not been assigned for module ${targetId}.`,
+          message: "Access denied: your account does not have permission for this module.",
         });
         return;
       }
-
-      res.status(403).json({
-        success: false,
-        message: "Access denied: Role is not authorized to access this module.",
-      });
+      next();
     });
   };
+}
+
+/** @deprecated kept for existing imports; use requireModule. */
+export function requireModuleAccess(moduleId: number) {
+  return requireModule(moduleId);
 }
 

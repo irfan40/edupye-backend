@@ -4,7 +4,6 @@ import User, { IUser } from "../models/User";
 import StudentProfile, { IStudentProfile } from "../models/StudentProfile";
 import TeacherProfile, { ITeacherProfile } from "../models/TeacherProfile";
 import ResearcherProfile, { IResearcherProfile } from "../models/ResearcherProfile";
-import TuitionProviderProfile, { ITuitionProviderProfile } from "../models/TuitionProviderProfile";
 
 import Institution, { IInstitution } from "../models/Institution";
 import InstitutionMembership, {
@@ -20,7 +19,8 @@ import {
   SSOTokenPayload,
 } from "../services/sso_service";
 import { verifySessionToken } from "../utils/token";
-import { loadSessionUser } from "../utils/session";
+import { loadAppSessionUser, isSessionStillValid } from "../utils/session";
+import { isAdminAccount } from "../utils/admin_roles";
 
 // Augment Express Request interface with authenticated student/teacher/researcher/institution data
 declare global {
@@ -34,7 +34,6 @@ declare global {
       institutionMembership?: IInstitutionMembership;
       institutionId?: string;
       ssoPayload?: SSOTokenPayload;
-      tuitionProviderProfile?: ITuitionProviderProfile;
     }
   }
 }
@@ -123,7 +122,7 @@ export const authenticateStudent = async (
 
     // 1. Resolve by verified User ID
     if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      user = await loadSessionUser(userId, tokenVersion);
+      user = await loadAppSessionUser(userId, tokenVersion);
       if (user) {
         if (rawProfileId && mongoose.Types.ObjectId.isValid(rawProfileId)) {
           studentProfile = await StudentProfile.findOne({
@@ -198,7 +197,7 @@ export const optionalAuthenticateStudent = async (
   try {
     const { userId, tokenVersion } = resolveUserIdFromAuthHeader(req);
     if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      const u = await loadSessionUser(userId, tokenVersion);
+      const u = await loadAppSessionUser(userId, tokenVersion);
       if (u) {
         req.user = u;
         const profile = await StudentProfile.findOne({ userId: u._id });
@@ -245,7 +244,7 @@ export const authenticateTeacher = async (
     let teacherProfile: ITeacherProfile | null = null;
 
     if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      user = await loadSessionUser(userId, tokenVersion);
+      user = await loadAppSessionUser(userId, tokenVersion);
       if (user) {
         teacherProfile = await TeacherProfile.findOne({ userId: user._id });
       }
@@ -331,7 +330,7 @@ export const authenticateResearcher = async (
       return;
     }
 
-    const user = await loadSessionUser(userId, tokenVersion);
+    const user = await loadAppSessionUser(userId, tokenVersion);
     if (!user) {
       res.status(401).json({
         success: false,
@@ -421,7 +420,7 @@ export const authenticateStudentOrTeacher = async (
       return;
     }
 
-    const user = await loadSessionUser(userId, tokenVersion);
+    const user = await loadAppSessionUser(userId, tokenVersion);
     if (!user) {
       res.status(401).json({
         success: false,
@@ -494,12 +493,17 @@ export const authenticateUser = async (
 
     let user: IUser | null = null;
     if (mongoose.Types.ObjectId.isValid(userId)) {
-      user = await loadSessionUser(userId, tokenVersion);
+      user = await loadAppSessionUser(userId, tokenVersion);
     }
     if (!user) {
       user = await User.findOne({
         $or: [{ userId: userId }, { username: userId }, { email: userId }],
       });
+      // The fallback lookup follows the same rules as the primary one: no admin-application
+      // accounts in the EduPye app, and no locked accounts or revoked sessions.
+      if (user && (isAdminAccount(user as any) || !isSessionStillValid(user as any, tokenVersion))) {
+        user = null;
+      }
     }
 
     if (!user) {
@@ -561,53 +565,6 @@ export const authenticateProvider = async (
 };
 
 /**
- * Tuition Provider specific authorization middleware.
- * Verifies that the user has an approved, verified Tuition Provider profile
- * and is authorized to manage tuition offerings, schedules, and batches.
- * Prevents unauthorized School Teachers or arbitrary users from accessing verified tuition operations.
- */
-export const authenticateTuitionProvider = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
-  await authenticateUser(req, res, async () => {
-    if (!req.user) {
-      res.status(401).json({
-        success: false,
-        message: "Authentication required.",
-      });
-      return;
-    }
-
-    const userId = req.user._id;
-    const profile = await TuitionProviderProfile.findOne({ userId });
-
-    if (!profile) {
-      res.status(403).json({
-        success: false,
-        message: "Tuition provider profile not found. Please complete provider onboarding.",
-        code: "PROFILE_REQUIRED",
-      });
-      return;
-    }
-
-    if (profile.verificationStatus !== "verified") {
-      res.status(403).json({
-        success: false,
-        message: `Tuition provider capability is not active (current status: ${profile.verificationStatus}).`,
-        code: "VERIFICATION_PENDING",
-        verificationStatus: profile.verificationStatus,
-      });
-      return;
-    }
-
-    req.tuitionProviderProfile = profile;
-    next();
-  });
-};
-
-/**
  * Learner-specific authentication middleware.
  * Ensures the user is logged in as a learner, student, or personal user.
  */
@@ -660,7 +617,7 @@ export const optionalAuthenticateUser = async (
   try {
     const { userId, tokenVersion } = resolveUserIdFromAuthHeader(req);
     if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      const user = await loadSessionUser(userId, tokenVersion);
+      const user = await loadAppSessionUser(userId, tokenVersion);
       if (user) {
         req.user = user;
       }
@@ -930,83 +887,4 @@ export const requireSSOToken = (
       });
     }
   };
-};
-
-/**
- * Platform Administration Guard for Tuition Marketplace
- * Enforces that the caller has platform administrative privileges before modifying
- * provider verification statuses or overriding points-based evaluation tiers.
- */
-export const requireTuitionPlatformAdmin = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
-  // Platform admin status comes ONLY from the database-assigned admin role.
-  // Never from headers, email patterns or self-selectable user types.
-  // Routes should prefer requireAdminAuth (admin JWT) from admin_module_middleware.
-  const user = req.user;
-  const isPlatformAdmin = Boolean(
-    user &&
-      (["Super Admin", "Admin", "Tuition Operations Admin"].includes(user.adminRole as string) ||
-        ["Super Admin", "Admin", "Tuition Operations Admin"].includes(user.role as string))
-  );
-
-  if (!isPlatformAdmin) {
-    res.status(403).json({
-      success: false,
-      message: "Forbidden: Platform administrator authorization is required to modify provider verification or tier status",
-    });
-    return;
-  }
-
-  next();
-};
-
-/**
- * Guard that ensures a teacher has tuition authorization (is registered as a tuition teacher
- * or possesses an active TCH-XXXXXX code from EduPye Academy).
- * If the user is an institution/standard teacher, they are forbidden from modifying or accessing tuition provider resources.
- */
-export const requireTuitionTeacher = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
-  const user = req.user;
-  if (!user) {
-    res.status(401).json({ success: false, message: "Authentication required" });
-    return;
-  }
-
-  // Admins are allowed
-  const isAdmin = Boolean(
-    user.adminRole ||
-    user.role === "Admin" ||
-    user.role === "Super Admin" ||
-    (user.activeRole as string) === "admin" ||
-    user.roles?.includes("admin" as any)
-  );
-  if (isAdmin) {
-    return next();
-  }
-
-  const isTuition = Boolean(
-    user.isTuitionTeacher ||
-    user.teachingGoal === "tuition" ||
-    user.activeRole === "tuition_provider" ||
-    user.userType === "tuition_provider" ||
-    (user.teacherCode && user.tuitionApprovalStatus === "approved")
-  );
-
-  const isTeacher = user.userType === "teacher" || user.activeRole === "teacher";
-  if (isTeacher && !isTuition) {
-    res.status(403).json({
-      success: false,
-      message: "Forbidden: Tuition teacher authorization required. Your account is configured as an Institution Teacher.",
-    });
-    return;
-  }
-
-  next();
 };

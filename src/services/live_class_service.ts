@@ -9,7 +9,6 @@ import TuitionProgram from "../models/TuitionProgram";
 import User from "../models/User";
 import AcademyEnquiry from "../models/AcademyEnquiry";
 import TuitionAttendance from "../models/TuitionAttendance";
-import TeacherPayout from "../models/TeacherPayout";
 import SessionRecording from "../models/SessionRecording";
 import StudentMembership from "../models/StudentMembership";
 import StudentProfile from "../models/StudentProfile";
@@ -671,7 +670,7 @@ export async function endLiveSession(
   const isTuitionSession =
     session.sessionType === "tuition" || Boolean(session.tuitionSessionId);
 
-  // Persist into TuitionAttendance & TeacherPayout ONLY for Academy Tuition sessions
+  // Persist into TuitionAttendance ONLY for Academy Tuition sessions
   if (isTuitionSession) {
     try {
       const studentRecords = attendanceLogs
@@ -698,36 +697,7 @@ export async function endLiveSession(
       console.warn("[LiveClassService] Could not persist TuitionAttendance:", attErr);
     }
 
-    try {
-      const existingPayout = await TeacherPayout.findOne({ sessionId: session._id });
-      if (!existingPayout) {
-        const durationHours = Math.max(0.5, Number((totalDurationMinutes / 60).toFixed(2)));
-        const payoutRate = 600; // Standard INR 600/hr
-        const totalAmount = Math.round(durationHours * payoutRate);
-
-        await TeacherPayout.create({
-          teacherId: session.hostId,
-          sessionId: session._id,
-          isTrial: false,
-          subject: session.title,
-          durationHours,
-          payoutRate,
-          totalAmount,
-          currency: "INR",
-          attendanceVerified: true,
-          status: "pending_review",
-          statusHistory: [
-            {
-              status: "pending_review",
-              changedAt: new Date(),
-              note: `Auto-logged from concluded Live SmartBoard session (${totalDurationMinutes} mins, ${attendanceLogs.length} attendees)`,
-            },
-          ],
-        });
-      }
-    } catch (payoutErr) {
-      console.warn("[LiveClassService] Could not persist TeacherPayout:", payoutErr);
-    }
+    // Teachers are paid outside EduPye, so no payout is recorded here (owner decision, 2026-12-14).
   }
 
   // If tied to TuitionSession, update its status to completed

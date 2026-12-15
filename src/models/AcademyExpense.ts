@@ -3,7 +3,6 @@ import mongoose, { Document, Schema } from "mongoose";
 export type AcademyExpenseCategory =
   | "Rent & Utilities"
   | "Study Material & Printing"
-  | "Tutor Payouts"
   | "Software & Equipment"
   | "Marketing"
   | "Other";
@@ -17,7 +16,6 @@ export interface IAcademyExpense extends Document {
   paidTo: string;
   notes?: string;
   session: string;
-  tutorPayoutId?: mongoose.Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -29,7 +27,6 @@ const academyExpenseSchema = new Schema<IAcademyExpense>(
       enum: [
         "Rent & Utilities",
         "Study Material & Printing",
-        "Tutor Payouts",
         "Software & Equipment",
         "Marketing",
         "Other",
@@ -72,10 +69,6 @@ const academyExpenseSchema = new Schema<IAcademyExpense>(
       required: true,
       default: "2026-27",
       trim: true,
-    },
-    tutorPayoutId: {
-      type: Schema.Types.ObjectId,
-      ref: "AcademyTutorPayout",
     },
   },
   {

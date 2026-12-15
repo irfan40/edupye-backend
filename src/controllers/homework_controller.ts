@@ -28,8 +28,6 @@ export const homeworkController = {
       const isTeacherOrAdmin =
         userRole === "teacher" ||
         userRole === "tuition_provider" ||
-        userRole === "admin" ||
-        userRole === "super_admin" ||
         Boolean(user?.teacherCode);
 
       // Sanitize responses based on viewer role

@@ -10,7 +10,26 @@ import TuitionProviderProfile from "../models/TuitionProviderProfile";
 import TuitionProgram from "../models/TuitionProgram";
 import Course from "../models/Course";
 import { hashPassword, verifyPassword, isLegacyPlaintext, assertPasswordPolicy } from "../utils/password";
-import { isSessionStillValid } from "../utils/session";
+import { isSessionStillValid, isBlockedAccountStatus } from "../utils/session";
+import { isAdminAccount, ADMIN_ACCOUNT_REFUSED_MESSAGE } from "../utils/admin_roles";
+
+/** Refuses an EduPye admin-application account at an EduPye app sign-in (403). */
+function assertNotAdminAccount(user: { adminRole?: string | null; role?: string | null }): void {
+  if (isAdminAccount(user)) {
+    const err: any = new Error(ADMIN_ACCOUNT_REFUSED_MESSAGE);
+    err.statusCode = 403;
+    throw err;
+  }
+}
+
+/** Refuses a locked / inactive / archived / suspended account at a Google sign-in (403). */
+function assertAccountMaySignIn(user: { status?: string | null; isSuspended?: boolean }): void {
+  if (user.isSuspended || isBlockedAccountStatus(user.status)) {
+    const err: any = new Error("This account is locked or inactive. Please contact EduPye support.");
+    err.statusCode = 403;
+    throw err;
+  }
+}
 import { generateSessionToken, verifySessionToken } from "../utils/token";
 
 export interface RegisterInput {
@@ -473,6 +492,9 @@ export const loginUser = async (data: LoginInput): Promise<AuthResult> => {
     err.statusCode = 403;
     throw err;
   }
+
+  // Admin accounts work only in the EduPye admin application (owner decision, 2026-12-14).
+  assertNotAdminAccount(user);
 
   if (user.failedLoginAttempts || user.lockoutUntil) {
     user.failedLoginAttempts = 0;
@@ -1223,6 +1245,11 @@ export const authenticateWithGoogle = async (input: GoogleAuthInput): Promise<Go
     }
   }
 
+  // Admin accounts work only in the EduPye admin application, and locked / inactive / archived
+  // accounts cannot sign in with Google either (same rule as email and password sign-in).
+  assertAccountMaySignIn(user);
+  assertNotAdminAccount(user);
+
   // Synchronize roles array and activeRole
   let userModified = false;
   if (!user.roles || !Array.isArray(user.roles) || user.roles.length === 0) {
@@ -1242,7 +1269,8 @@ export const authenticateWithGoogle = async (input: GoogleAuthInput): Promise<Go
     await autoEnrollDemoTuitionProgram(user);
   } else if (
     (user.userType === "teacher" || user.userType === "tuition_provider" || user.activeRole === "teacher" || user.activeRole === "tuition_provider") &&
-    user.tuitionApprovalStatus !== "approved"
+    // M-3: only a teacher with no decision yet goes to "pending"; an admin's reject, revoke or suspend stands.
+    (!user.tuitionApprovalStatus || user.tuitionApprovalStatus === "none")
   ) {
     user.tuitionApprovalStatus = "pending";
     await user.save();
@@ -1514,6 +1542,11 @@ export const authenticateMockGoogle = async (
     }
   }
 
+  // Admin accounts work only in the EduPye admin application, and locked / inactive / archived
+  // accounts cannot sign in with Google either (same rule as email and password sign-in).
+  assertAccountMaySignIn(user);
+  assertNotAdminAccount(user);
+
   // Synchronize roles array and activeRole
   let userModified = false;
   if (!user.roles || !Array.isArray(user.roles) || user.roles.length === 0) {
@@ -1533,7 +1566,8 @@ export const authenticateMockGoogle = async (
     await autoEnrollDemoTuitionProgram(user);
   } else if (
     (user.userType === "teacher" || user.userType === "tuition_provider" || user.activeRole === "teacher" || user.activeRole === "tuition_provider") &&
-    user.tuitionApprovalStatus !== "approved"
+    // M-3: only a teacher with no decision yet goes to "pending"; an admin's reject, revoke or suspend stands.
+    (!user.tuitionApprovalStatus || user.tuitionApprovalStatus === "none")
   ) {
     user.tuitionApprovalStatus = "pending";
     await user.save();

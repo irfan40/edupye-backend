@@ -13,7 +13,6 @@ import TuitionHomework from "./models/TuitionHomework";
 import TuitionComplaint from "./models/TuitionComplaint";
 import LandingPageContent from "./models/LandingPageContent";
 import CombinedStudyMessage from "./models/CombinedStudyMessage";
-import TeacherPayout from "./models/TeacherPayout";
 import { generateSessionToken } from "./utils/token";
 
 interface TestReportItem {

@@ -50,6 +50,11 @@ export interface ICourse extends Document {
   totalDurationMinutes: number;
   enrollmentCount: number;
   publishedAt?: Date;
+  /**
+   * Set when an EduPye admin takes the course down (unpublish/archive). While set, the teacher
+   * can edit the course but cannot publish it; an admin publishing it or lifting the lock clears it.
+   */
+  adminLock?: { lockedAt: Date; lockedBy?: mongoose.Types.ObjectId; reason?: string } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -256,6 +261,17 @@ const courseSchema = new Schema<ICourse>(
     },
     publishedAt: {
       type: Date,
+    },
+    adminLock: {
+      type: new Schema(
+        {
+          lockedAt: { type: Date, required: true },
+          lockedBy: { type: Schema.Types.ObjectId, ref: "User" },
+          reason: { type: String, maxlength: 1000 },
+        },
+        { _id: false }
+      ),
+      default: null,
     },
   },
   {

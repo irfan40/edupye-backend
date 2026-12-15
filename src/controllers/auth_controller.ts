@@ -1,4 +1,6 @@
 import { escapeRegex } from "../utils/regex";
+import { isBlockedAccountStatus } from "../utils/session";
+import { isAdminAccount } from "../utils/admin_roles";
 import { isProductionMode } from "../config/env";
 import { recordAudit } from "../services/audit_service";
 import { PasswordResetError, requestPasswordReset, resetPasswordWithToken } from "../services/password_reset_service";
@@ -116,6 +118,16 @@ export const loginController = async (
         return;
       }
 
+      // This branch signs in to the EduPye admin application, so it serves admin accounts only.
+      // Learner, teacher and researcher accounts use the EduPye app sign-in (owner decision, 2026-12-14).
+      if (!isAdminAccount(user)) {
+        res.status(403).json({
+          success: false,
+          message: "This is not an EduPye admin account. Please sign in to the EduPye app instead.",
+        });
+        return;
+      }
+
       if (user.status === "Locked") {
         res.status(403).json({
           success: false,
@@ -128,6 +140,15 @@ export const loginController = async (
         res.status(403).json({
           success: false,
           message: "Account is deactivated. Please contact security administration.",
+        });
+        return;
+      }
+
+      // S-03: archived (and any other blocked) accounts cannot use the admin app.
+      if (isBlockedAccountStatus(user.status)) {
+        res.status(403).json({
+          success: false,
+          message: "This account is not active. Please contact an administrator.",
         });
         return;
       }
@@ -303,6 +324,15 @@ export const loginSuperAdminController = async (
       return;
     }
 
+    // S-03: archived (and any other blocked) accounts cannot use the admin app.
+    if (isBlockedAccountStatus(user.status)) {
+      res.status(403).json({
+        success: false,
+        message: "This account is not active. Please contact an administrator.",
+      });
+      return;
+    }
+
     const userRole = user.adminRole || user.role;
     if (!isSuperAdmin(userRole)) {
       res.status(403).json({
@@ -417,6 +447,15 @@ export const loginAdminController = async (
       return;
     }
 
+    // S-03: archived (and any other blocked) accounts cannot use the admin app.
+    if (isBlockedAccountStatus(user.status)) {
+      res.status(403).json({
+        success: false,
+        message: "This account is not active. Please contact an administrator.",
+      });
+      return;
+    }
+
     const userRole = user.adminRole || user.role;
     if (!isAdmin(userRole) && !isSuperAdmin(userRole)) {
       res.status(403).json({
@@ -524,6 +563,14 @@ export const loginTuitionAdminController = async (
       return;
     }
 
+    if (user.status === "Locked" || isBlockedAccountStatus(user.status)) {
+      res.status(403).json({
+        success: false,
+        message: "This account is not active. Please contact an administrator.",
+      });
+      return;
+    }
+
     user.lastLogin = new Date();
     user.lastLoginIp = req.ip || (req.headers["x-forwarded-for"] as string) || "client";
     user.failedLoginAttempts = 0;
@@ -625,6 +672,15 @@ export const loginStaffController = async (
       res.status(403).json({
         success: false,
         message: "Account has been deactivated. Please contact administrator.",
+      });
+      return;
+    }
+
+    // S-03: archived (and any other blocked) accounts cannot use the admin app.
+    if (isBlockedAccountStatus(user.status)) {
+      res.status(403).json({
+        success: false,
+        message: "This account is not active. Please contact an administrator.",
       });
       return;
     }
@@ -901,13 +957,14 @@ export const googleAuthController = async (
       error instanceof Error ? error.message : "Google authentication failed";
 
     const statusCode =
-      message.includes("not verified") ||
+      (error as any)?.statusCode ||
+      (message.includes("not verified") ||
       message.includes("Invalid") ||
       message.includes("expired") ||
       message.includes("audience mismatch") ||
       message.includes("issuer")
         ? 401
-        : 400;
+        : 400);
 
     res.status(statusCode).json({
       success: false,
@@ -952,7 +1009,7 @@ export const mockGoogleAuthController = async (
   } catch (error: any) {
     const message =
       error instanceof Error ? error.message : "Mock Google authentication failed";
-    res.status(400).json({
+    res.status((error as any)?.statusCode || 400).json({
       success: false,
       message,
     });

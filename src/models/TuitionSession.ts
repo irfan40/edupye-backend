@@ -42,7 +42,6 @@ export interface ITuitionSession extends Document {
   forceLogoutReason?: string;
   recordingId?: mongoose.Types.ObjectId;
   hasRecording: boolean;
-  payoutId?: mongoose.Types.ObjectId;
   attendanceId?: mongoose.Types.ObjectId;
   rescheduledFromSessionId?: mongoose.Types.ObjectId;
   rescheduleReason?: string;
@@ -179,10 +178,6 @@ const tuitionSessionSchema = new Schema<ITuitionSession>(
     hasRecording: {
       type: Boolean,
       default: false,
-    },
-    payoutId: {
-      type: Schema.Types.ObjectId,
-      ref: "TeacherPayout",
     },
     attendanceId: {
       type: Schema.Types.ObjectId,

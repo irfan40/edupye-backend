@@ -16,10 +16,8 @@ import PaymentSettings from "../models/PaymentSettings";
 import Course from "../models/Course";
 import Enrollment from "../models/Enrollment";
 import FinancialLedger from "../models/FinancialLedger";
-import TuitionRequest from "../models/TuitionRequest";
 import CoursePaymentPlan from "../models/CoursePaymentPlan";
 import { calculateRevenueShare } from "./payment_service";
-import { activateRegular1to1Enrollment } from "./tuition_centralized_service";
 
 export const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
 export const MAX_QR_BYTES = 1 * 1024 * 1024;
@@ -89,21 +87,30 @@ interface EnvPaymentDetails {
   qrPath: string;
 }
 
-let warnedInvalidEnv = false;
-export function getEnvPaymentDetails(env: NodeJS.ProcessEnv = process.env): EnvPaymentDetails | null {
+/**
+ * Checks the PAYMENT_* environment variables without using them.
+ * present: at least one of them is set. problems: names (never values) of the ones that are missing or invalid.
+ */
+export function inspectEnvPaymentDetails(env: NodeJS.ProcessEnv = process.env): { present: boolean; problems: string[] } {
   const accountHolderName = (env.PAYMENT_ACCOUNT_HOLDER || "").trim();
   const bankName = (env.PAYMENT_BANK_NAME || "").trim();
   const accountNumber = (env.PAYMENT_ACCOUNT_NUMBER || "").replace(/\s+/g, "");
   const ifsc = (env.PAYMENT_IFSC || "").trim().toUpperCase();
   const upiId = (env.PAYMENT_UPI_ID || "").trim();
-  if (!accountHolderName && !bankName && !accountNumber && !ifsc && !upiId) return null;
-
+  if (!accountHolderName && !bankName && !accountNumber && !ifsc && !upiId) return { present: false, problems: [] };
   const problems: string[] = [];
   if (accountHolderName.length < 2) problems.push("PAYMENT_ACCOUNT_HOLDER");
   if (bankName.length < 2) problems.push("PAYMENT_BANK_NAME");
   if (!ACCOUNT_PATTERN.test(accountNumber)) problems.push("PAYMENT_ACCOUNT_NUMBER");
   if (!IFSC_PATTERN.test(ifsc)) problems.push("PAYMENT_IFSC");
   if (!UPI_PATTERN.test(upiId)) problems.push("PAYMENT_UPI_ID");
+  return { present: true, problems };
+}
+
+let warnedInvalidEnv = false;
+export function getEnvPaymentDetails(env: NodeJS.ProcessEnv = process.env): EnvPaymentDetails | null {
+  const { present, problems } = inspectEnvPaymentDetails(env);
+  if (!present) return null;
   if (problems.length > 0) {
     if (!warnedInvalidEnv) {
       console.error(`Payment details in environment are incomplete or invalid: ${problems.join(", ")}. Payments are disabled.`);
@@ -111,6 +118,11 @@ export function getEnvPaymentDetails(env: NodeJS.ProcessEnv = process.env): EnvP
     }
     return null;
   }
+  const accountHolderName = (env.PAYMENT_ACCOUNT_HOLDER || "").trim();
+  const bankName = (env.PAYMENT_BANK_NAME || "").trim();
+  const accountNumber = (env.PAYMENT_ACCOUNT_NUMBER || "").replace(/\s+/g, "");
+  const ifsc = (env.PAYMENT_IFSC || "").trim().toUpperCase();
+  const upiId = (env.PAYMENT_UPI_ID || "").trim();
   return {
     accountHolderName,
     bankName,
@@ -225,16 +237,14 @@ export interface PaymentQuote {
   currency: string;
   reference: string;
   courseId?: string;
-  tuitionRequestId?: string;
-  hours?: number;
 }
 
-const buildReference = (purpose: PaymentPurpose, targetId: string, learnerId: string): string =>
-  `EDUPYE-${purpose === "course" ? "C" : "T"}-${targetId.slice(-6).toUpperCase()}${learnerId.slice(-4).toUpperCase()}`;
+const buildReference = (_purpose: PaymentPurpose, targetId: string, learnerId: string): string =>
+  `EDUPYE-C-${targetId.slice(-6).toUpperCase()}${learnerId.slice(-4).toUpperCase()}`;
 
 export async function getPaymentQuote(
   learnerId: string,
-  target: { courseId?: string; tuitionRequestId?: string }
+  target: { courseId?: string }
 ): Promise<PaymentQuote> {
   if (target.courseId) {
     if (!mongoose.isValidObjectId(target.courseId)) throw new ManualPaymentError("Invalid course ID");
@@ -260,39 +270,8 @@ export async function getPaymentQuote(
     };
   }
 
-  if (target.tuitionRequestId) {
-    if (!mongoose.isValidObjectId(target.tuitionRequestId)) throw new ManualPaymentError("Invalid tuition request ID");
-    const request = await TuitionRequest.findById(target.tuitionRequestId).lean();
-    if (!request || request.studentId?.toString() !== learnerId) {
-      throw new ManualPaymentError("Tuition request not found", 404, "NOT_FOUND");
-    }
-    if (request.enrollmentId || request.status === "enrolled") {
-      throw new ManualPaymentError("This tuition request is already enrolled.", 409, "ALREADY_ENROLLED");
-    }
-    if (!request.selectedTeacherId) {
-      throw new ManualPaymentError("Your teacher has not been finalised yet.", 409, "NOT_READY");
-    }
-    if (!(Number(request.paymentAmount) > 0) || !(Number(request.paymentHours) > 0)) {
-      throw new ManualPaymentError(
-        "The payment amount for this tuition has not been set yet. Please wait for the EduPye team.",
-        409,
-        "AMOUNT_NOT_SET"
-      );
-    }
-    const requestId = String(request._id);
-    return {
-      purpose: "tuition",
-      purchaseKey: `tuition:${requestId}`,
-      title: `${request.subject || "Tuition"}${request.classLevel ? ` (${request.classLevel})` : ""}: 1:1 tuition`,
-      amount: Number(Number(request.paymentAmount).toFixed(2)),
-      currency: CURRENCY,
-      reference: buildReference("tuition", requestId, learnerId),
-      tuitionRequestId: requestId,
-      hours: Number(request.paymentHours),
-    };
-  }
-
-  throw new ManualPaymentError("courseId or tuitionRequestId is required");
+  // Only course fees are paid here (owner decision, 2026-12-14: one-to-one tuition payments were removed).
+  throw new ManualPaymentError("courseId is required");
 }
 
 // ---------------------------------------------------------------------------
@@ -303,7 +282,6 @@ const UTR_PATTERN = /^[A-Z0-9]{6,35}$/;
 export interface CreateSubmissionInput {
   learnerId: string;
   courseId?: string;
-  tuitionRequestId?: string;
   utr?: unknown;
   paymentDate?: unknown;
   file?: { buffer: Buffer; size: number; originalname?: string };
@@ -314,7 +292,6 @@ export function serializeSubmission(sub: IPaymentSubmission | any) {
     _id: String(sub._id),
     purpose: sub.purpose,
     courseId: sub.course ? String(sub.course) : undefined,
-    tuitionRequestId: sub.tuitionRequest ? String(sub.tuitionRequest) : undefined,
     amount: sub.amount,
     currency: sub.currency,
     reference: sub.reference,
@@ -334,7 +311,6 @@ export async function createPaymentSubmission(input: CreateSubmissionInput) {
 
   const quote = await getPaymentQuote(learnerId, {
     courseId: input.courseId,
-    tuitionRequestId: input.tuitionRequestId,
   });
 
   const config = await getPublicPaymentConfig();
@@ -413,7 +389,6 @@ export async function createPaymentSubmission(input: CreateSubmissionInput) {
       purpose: quote.purpose,
       learner,
       course: quote.courseId ? toObjectId(quote.courseId) : undefined,
-      tuitionRequest: quote.tuitionRequestId ? toObjectId(quote.tuitionRequestId) : undefined,
       purchaseKey: quote.purchaseKey,
       amount: quote.amount,
       currency: CURRENCY,
@@ -446,13 +421,10 @@ export async function createPaymentSubmission(input: CreateSubmissionInput) {
 
 export async function listLearnerSubmissions(
   learnerId: string,
-  filter: { courseId?: string; tuitionRequestId?: string } = {}
+  filter: { courseId?: string } = {}
 ) {
   const query: Record<string, unknown> = { learner: toObjectId(learnerId) };
   if (filter.courseId && mongoose.isValidObjectId(filter.courseId)) query.course = toObjectId(filter.courseId);
-  if (filter.tuitionRequestId && mongoose.isValidObjectId(filter.tuitionRequestId)) {
-    query.tuitionRequest = toObjectId(filter.tuitionRequestId);
-  }
 
   // Make freshly approved payments visible immediately
   await reconcileApprovedPayments({ learnerId });
@@ -484,7 +456,10 @@ export async function getOwnScreenshot(learnerId: string, submissionId: string) 
 // ---------------------------------------------------------------------------
 // Reconciler: grant access for APPROVED submissions (idempotent)
 // ---------------------------------------------------------------------------
-async function grantCourseAccess(sub: IPaymentSubmission): Promise<void> {
+/** A submission as loaded for granting access: the screenshot bytes are never loaded. */
+type GrantableSubmission = Omit<IPaymentSubmission, "screenshot">;
+
+async function grantCourseAccess(sub: GrantableSubmission): Promise<void> {
   const course = await Course.findById(sub.course);
   if (!course) throw new Error("Course no longer exists");
 
@@ -508,7 +483,8 @@ async function grantCourseAccess(sub: IPaymentSubmission): Promise<void> {
 
   const transactionId = `MANUAL-${String(sub._id)}`;
   if (!(await FinancialLedger.exists({ transactionId }))) {
-    const split = calculateRevenueShare(sub.amount);
+    // Course fees go entirely to EduPye; teachers are paid outside this system (owner decision, 2026-12-14).
+    const split = calculateRevenueShare(sub.amount, 0);
     await FinancialLedger.create({
       transactionId,
       course: course._id,
@@ -522,25 +498,14 @@ async function grantCourseAccess(sub: IPaymentSubmission): Promise<void> {
       platformShare: split.platformShare,
       providerSharePercentage: split.providerSharePercentage,
       platformSharePercentage: split.platformSharePercentage,
-      settlementStatus: "pending",
+      // Nothing is owed to the teacher, so there is nothing to settle.
+      settlementStatus: "settled",
       paymentStatus: "success",
       gatewayProvider: "manual_bank_upi",
       gatewayTransactionId: `MANUAL-${sub.utr}`,
       metadata: { paymentSubmissionId: String(sub._id), reference: sub.reference, courseTitle: course.title },
     });
   }
-}
-
-async function grantTuitionAccess(sub: IPaymentSubmission): Promise<void> {
-  const request = await TuitionRequest.findById(sub.tuitionRequest);
-  if (!request) throw new Error("Tuition request no longer exists");
-  if (request.enrollmentId) return; // already active
-  await activateRegular1to1Enrollment(String(sub.learner), String(request._id), {
-    gatewayTransactionId: `MANUAL-${String(sub._id)}`,
-    hoursPurchased: Number(request.paymentHours) || 0,
-    amountPaid: sub.amount,
-    paymentMethod: "manual_bank_upi",
-  });
 }
 
 /** Processes APPROVED submissions that have not yet been granted. Safe to run concurrently. */
@@ -566,13 +531,13 @@ export async function reconcileApprovedPayments(
     if (!claimed) continue;
     try {
       if (claimed.purpose === "course") await grantCourseAccess(claimed);
-      else await grantTuitionAccess(claimed);
+      else throw new Error("Only course payments can be processed.");
       processed++;
       void recordAudit({
         action: "payment.access_granted",
         actor: { kind: "system" },
         target: { type: "PaymentSubmission", id: claimed._id },
-        details: { purpose: claimed.purpose, learner: claimed.learner, course: claimed.course, tuitionRequest: claimed.tuitionRequest },
+        details: { purpose: claimed.purpose, learner: claimed.learner, course: claimed.course },
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

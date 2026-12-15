@@ -8,14 +8,14 @@ import jwt from "jsonwebtoken";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import type { Express } from "express";
 
-export const TEST_JWT_SECRET = "test-only-jwt-secret-0123456789abcdefghijklmnop";
+export const TEST_JWT_SECRET = "test-only-jwt-secret-0123456789abcdefghijklmnop"; // credential-scan: allow (test placeholder)
 
 let mongo: MongoMemoryServer | null = null;
 
 export async function startTestEnvironment(): Promise<Express> {
   process.env.NODE_ENV = "test";
   process.env.JWT_SECRET = TEST_JWT_SECRET;
-  process.env.EDUPYE_SSO_SECRET = "test-only-sso-secret-abcdefghijklmnopqrstuvwxyz0123";
+  process.env.EDUPYE_SSO_SECRET = "test-only-sso-secret-abcdefghijklmnopqrstuvwxyz0123"; // credential-scan: allow (test placeholder)
   process.env.FRONTEND_URL = "https://app.example.test";
   delete process.env.ALLOWED_CORS_ORIGINS;
   // Isolate tests from the real payment details in .env (dotenv never overrides keys that exist).

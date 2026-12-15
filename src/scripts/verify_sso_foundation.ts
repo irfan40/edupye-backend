@@ -540,7 +540,7 @@ async function runTests() {
       if (!threwMissing) throw new Error("Expected missing production secret to fail, but it passed!");
 
       // Simulate production with weak secret (<32 chars)
-      process.env.EDUPYE_SSO_SECRET = "short_weak_key_123";
+      process.env.EDUPYE_SSO_SECRET = "short_weak_key_123"; // credential-scan: allow (test placeholder)
       let threwWeak = false;
       try {
         ssoService.validateSSOConfigurationOnStartup();

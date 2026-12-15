@@ -23,7 +23,7 @@ export interface ITuitionOffering extends Document {
   classFormat: TuitionClassFormat;
   scheduleModel: TuitionScheduleModel;
   maxCapacity: number;
-  feeAmount: number;
+  feeAmount: number | null;
   billingUnit: TuitionBillingUnit;
   currency: string;
   availableDays: string[];
@@ -98,9 +98,10 @@ const tuitionOfferingSchema = new Schema<ITuitionOffering>(
       min: 1,
       default: 1,
     },
+    // Set only by the EduPye admin application (owner decision, 2026-12-14); null until EduPye sets it.
     feeAmount: {
       type: Number,
-      required: true,
+      default: null,
       min: 0,
     },
     billingUnit: {

@@ -51,13 +51,11 @@ export const getTeacherController = async (
     }
 
     const profile = await getTeacherById(id);
-    const callerRole = (req.user?.activeRole || req.user?.userType || "").toLowerCase();
-    const isAdmin = callerRole === "admin" || callerRole === "super_admin";
     const ownsProfile =
       (req.teacherProfile && req.teacherProfile._id.toString() === id) ||
       (req.user && (profile as any)?.userId?.toString() === req.user._id.toString());
 
-    if (!isAdmin && !ownsProfile) {
+    if (!ownsProfile) {
       res.status(403).json({
         success: false,
         message: "Forbidden: You cannot access another teacher's profile.",
@@ -139,9 +137,7 @@ export const updateTeacherController = async (
       return;
     }
 
-    const callerRole = (req.user?.activeRole || req.user?.userType || "").toLowerCase();
-    const isAdmin = callerRole === "admin" || callerRole === "super_admin";
-    if (!isAdmin && req.teacherProfile?._id.toString() !== id) {
+    if (req.teacherProfile?._id.toString() !== id) {
       res.status(403).json({
         success: false,
         message: "Forbidden: You cannot update another teacher's profile.",
@@ -213,9 +209,7 @@ export const updateTeacherPasswordController = async (
       return;
     }
 
-    const callerRole = (req.user?.activeRole || req.user?.userType || "").toLowerCase();
-    const isAdmin = callerRole === "admin" || callerRole === "super_admin";
-    if (!isAdmin && req.teacherProfile?._id.toString() !== id) {
+    if (req.teacherProfile?._id.toString() !== id) {
       res.status(403).json({
         success: false,
         message: "Forbidden: You cannot change another teacher's password.",

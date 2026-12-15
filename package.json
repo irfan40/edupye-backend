@@ -12,13 +12,15 @@
     "verify:generate": "tsx src/config/verify_generate_test.ts",
     "verify:competitive": "tsx src/config/verify_competitive_exam.ts",
     "payment-settings:set": "tsx src/scripts/set_payment_settings.ts",
+    "admin:create-super-admin": "tsx src/scripts/create_super_admin.ts",
     "migrate:reapproval": "tsx src/scripts/migrate_reapproval_d5.ts",
     "migrate:revoke-waived": "tsx src/scripts/migrate_revoke_unpaid_waived.ts",
     "migrate:clear-sample-cms": "tsx src/scripts/migrate_clear_sample_cms.ts",
     "migrate:fix-tuition-index": "tsx src/scripts/migrate_fix_tuition_provider_index.ts",
     "test": "tsx --test --test-force-exit --test-concurrency=1 src/test/security/*.test.ts",
     "build": "tsc -p tsconfig.build.json",
-    "start:prod": "node dist/server.js"
+    "start:prod": "node dist/server.js",
+    "scan:credentials": "node scripts/scan-credentials.mjs"
   },
   "keywords": [],
   "author": "",

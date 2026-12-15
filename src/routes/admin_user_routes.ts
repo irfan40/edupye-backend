@@ -1,8 +1,10 @@
 import { Router } from "express";
 import adminUserController from "../controllers/admin_user_controller";
-import { requireAdminOrSuperAdmin } from "../middlewares/admin_module_middleware";
+import { requireAdminOrSuperAdmin, requireModule, ADMIN_MODULES } from "../middlewares/admin_module_middleware";
 
 const router = Router();
+// S-04: module permission enforced on the server.
+router.use(requireModule(ADMIN_MODULES.USER_MANAGEMENT));
 
 router.get("/", requireAdminOrSuperAdmin, adminUserController.getUsers);
 router.get("/stats", requireAdminOrSuperAdmin, adminUserController.getUserStats);

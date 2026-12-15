@@ -48,12 +48,11 @@ export async function getPaymentQrController(_req: Request, res: Response): Prom
   }
 }
 
-/** GET /api/payments/manual/quote?courseId=… | ?tuitionRequestId=… */
+/** GET /api/payments/manual/quote?courseId=… */
 export async function getPaymentQuoteController(req: Request, res: Response): Promise<void> {
   try {
     const quote = await getPaymentQuote(learnerId(req), {
       courseId: str(req.query.courseId),
-      tuitionRequestId: str(req.query.tuitionRequestId),
     });
     res.json({ success: true, data: quote });
   } catch (err) {
@@ -61,14 +60,13 @@ export async function getPaymentQuoteController(req: Request, res: Response): Pr
   }
 }
 
-/** POST /api/payments/manual/submissions (multipart: screenshot, utr, paymentDate, courseId | tuitionRequestId) */
+/** POST /api/payments/manual/submissions (multipart: screenshot, utr, paymentDate, courseId) */
 export async function createSubmissionController(req: Request, res: Response): Promise<void> {
   try {
     const body = req.body || {};
     const submission = await createPaymentSubmission({
       learnerId: learnerId(req),
       courseId: str(body.courseId),
-      tuitionRequestId: str(body.tuitionRequestId),
       utr: body.utr,
       paymentDate: body.paymentDate,
       file: req.file ? { buffer: req.file.buffer, size: req.file.size, originalname: req.file.originalname } : undefined,
@@ -84,12 +82,11 @@ export async function createSubmissionController(req: Request, res: Response): P
   }
 }
 
-/** GET /api/payments/manual/submissions/mine?courseId=… | ?tuitionRequestId=… */
+/** GET /api/payments/manual/submissions/mine?courseId=… */
 export async function listMySubmissionsController(req: Request, res: Response): Promise<void> {
   try {
     const data = await listLearnerSubmissions(learnerId(req), {
       courseId: str(req.query.courseId),
-      tuitionRequestId: str(req.query.tuitionRequestId),
     });
     res.json({ success: true, data });
   } catch (err) {

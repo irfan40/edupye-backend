@@ -11,7 +11,7 @@ import mongoose, { Schema, Document } from "mongoose";
  * EduPye's reconciler grants access for APPROVED submissions and sets processedAt.
  */
 export type PaymentSubmissionStatus = "PENDING_VERIFICATION" | "APPROVED" | "REJECTED";
-export type PaymentPurpose = "course" | "tuition";
+export type PaymentPurpose = "course";
 
 export const PAYMENT_STATUSES: PaymentSubmissionStatus[] = ["PENDING_VERIFICATION", "APPROVED", "REJECTED"];
 
@@ -27,8 +27,7 @@ export interface IPaymentSubmission extends Document {
   purpose: PaymentPurpose;
   learner: mongoose.Types.ObjectId;
   course?: mongoose.Types.ObjectId;
-  tuitionRequest?: mongoose.Types.ObjectId;
-  /** Unique key of the thing being bought, e.g. "course:<id>" or "tuition:<id>". */
+  /** Unique key of the thing being bought, e.g. "course:<id>". */
   purchaseKey: string;
   amount: number;
   currency: string;
@@ -60,10 +59,10 @@ const screenshotSchema = new Schema<IPaymentScreenshot>(
 
 const paymentSubmissionSchema = new Schema<IPaymentSubmission>(
   {
-    purpose: { type: String, enum: ["course", "tuition"], required: true },
+    // Course fees only (owner decision, 2026-12-14: one-to-one tuition payments were removed).
+    purpose: { type: String, enum: ["course"], required: true },
     learner: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     course: { type: Schema.Types.ObjectId, ref: "Course" },
-    tuitionRequest: { type: Schema.Types.ObjectId, ref: "TuitionRequest" },
     purchaseKey: { type: String, required: true },
     amount: { type: Number, required: true, min: 0.01 },
     currency: { type: String, required: true, default: "INR" },

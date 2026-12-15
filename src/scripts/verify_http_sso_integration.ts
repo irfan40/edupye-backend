@@ -630,7 +630,7 @@ async function runHTTPIntegrationTests() {
       }
       if (!caughtMissing) throw new Error("Expected missing production secret to fail, but it passed!");
 
-      process.env.EDUPYE_SSO_SECRET = "weak_key_12345";
+      process.env.EDUPYE_SSO_SECRET = "weak_key_12345"; // credential-scan: allow (test placeholder)
       let caughtWeak = false;
       try {
         ssoService.validateSSOConfigurationOnStartup();

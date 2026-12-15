@@ -231,7 +231,7 @@ export async function getSessionAssessments(req: Request, res: Response) {
     const userId = user?._id?.toString();
 
     const isTeacher = user?.roles?.some((r: string) =>
-      ["teacher", "tuition_provider", "institution", "admin", "super_admin"].includes(r)
+      ["teacher", "tuition_provider", "institution"].includes(r)
     );
 
     // Look up by sessionId directly or by matching programId

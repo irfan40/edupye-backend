@@ -1,7 +1,13 @@
 import User, { IUser } from "../models/User";
+import { isAdminAccount } from "./admin_roles";
 
-/** Account statuses that end all access immediately (S-19). */
-const BLOCKED_ACCOUNT_STATUSES = new Set(["locked", "inactive", "suspended", "disabled", "deactivated"]);
+/** Account statuses that end all access immediately (S-19; "archived" from S-03). */
+const BLOCKED_ACCOUNT_STATUSES = new Set(["locked", "inactive", "suspended", "disabled", "deactivated", "archived"]);
+
+/** True when an account status blocks all access (locked, inactive, archived, …). */
+export function isBlockedAccountStatus(status?: string | null): boolean {
+  return Boolean(status && BLOCKED_ACCOUNT_STATUSES.has(String(status).toLowerCase()));
+}
 
 /** False when the account is locked / inactive or the token predates the user's tokenVersion. */
 export function isSessionStillValid(
@@ -21,5 +27,15 @@ export function isSessionStillValid(
 export async function loadSessionUser(userId: string, tokenVersion?: number): Promise<IUser | null> {
   const user = await User.findById(userId);
   if (!user || !isSessionStillValid(user as any, tokenVersion)) return null;
+  return user;
+}
+
+/**
+ * Like loadSessionUser, for the EduPye learner / teacher app: also null for admin-application
+ * accounts, which work only in the EduPye admin application (owner decision, 2026-12-14).
+ */
+export async function loadAppSessionUser(userId: string, tokenVersion?: number): Promise<IUser | null> {
+  const user = await loadSessionUser(userId, tokenVersion);
+  if (!user || isAdminAccount(user as any)) return null;
   return user;
 }

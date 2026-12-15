@@ -175,7 +175,7 @@ async function runPhase1LiveVerification() {
   console.log("\n--- 9. Error Handling & Quota Differentiation ---");
   try {
     // Test with invalid key directly against Gemini SDK to ensure typed error / non-quota error classification
-    const invalidClient = new GoogleGenAI({ apiKey: "AIzaSyFakeKeyInvalidForTesting123456789" });
+    const invalidClient = new GoogleGenAI({ apiKey: "AIzaSyFakeKeyInvalidForTesting123456789" }); // credential-scan: allow (test placeholder)
     let caughtExpectedError = false;
     let notClassifiedAsQuota = false;
     try {

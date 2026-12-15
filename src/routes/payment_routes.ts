@@ -1,7 +1,6 @@
 import { Router, Request, Response, NextFunction } from "express";
 import multer from "multer";
 import { authenticateLearner, authenticateProvider, authenticateUser } from "../middlewares/auth_middleware";
-import { getProviderFinancialsController } from "../controllers/payment_controller";
 import {
   createSubmissionController,
   getMyScreenshotController,
@@ -45,7 +44,5 @@ router.post("/manual/submissions", authenticateLearner, uploadScreenshot, create
 router.get("/manual/submissions/mine", authenticateLearner, listMySubmissionsController);
 router.get("/manual/submissions/:id/screenshot", authenticateLearner, getMyScreenshotController);
 
-// Provider Financial Analytics (revenue, 80:20 split, settlements): historical and manual payments
-router.get("/provider/financials", authenticateProvider, getProviderFinancialsController);
 
 export default router;

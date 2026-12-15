@@ -137,7 +137,7 @@ Marks: 3
   // -------------------------------------------------------------
   console.log("\n--- Test 3: Mocked Gemini API Extraction Test ---");
   // Restore a dummy key so getAiClient() instantiates a client
-  process.env.GEMINI_API_KEY = "mock-dummy-key-for-testing";
+  process.env.GEMINI_API_KEY = "mock-dummy-key-for-testing"; // credential-scan: allow (test placeholder)
 
   let capturedModel = "";
   let capturedPrompt = "";

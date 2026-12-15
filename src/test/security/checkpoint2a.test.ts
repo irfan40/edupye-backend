@@ -370,7 +370,7 @@ describe("S-07: platform admin rights are never inferred from user type or email
   it("rejects a self-registered 'institution' account on tuition admin routes", async () => {
     const inst = await createUser({ userType: "institution" });
     const res = await request(app)
-      .get("/api/tuition/admin/verifications")
+      .get("/api/admin/tuition/teachers")
       .set(bearer(generateSessionToken(inst)));
     assert.equal(res.status, 401);
   });
@@ -385,15 +385,23 @@ describe("S-07: platform admin rights are never inferred from user type or email
 
   it("rejects the legacy default x-admin-key value", async () => {
     const res = await request(app)
-      .get("/api/tuition/admin/verifications")
+      .get("/api/admin/tuition/teachers")
       .set({ "x-admin-key": "edupye-admin-secret-2026" });
     assert.equal(res.status, 401);
+  });
+
+  it("has no admin endpoints under the EduPye tuition path (admin lives only under /api/admin)", async () => {
+    const ops = await createAdmin("Super Admin");
+    for (const path of ["/api/tuition/admin/verifications", "/api/tuition/admin/pricing", "/api/tuition/admin/payouts"]) {
+      const res = await request(app).get(path).set(bearer(generateAdminToken(ops)));
+      assert.equal(res.status, 404, path);
+    }
   });
 
   it("allows a Tuition Operations Admin with a valid admin token", async () => {
     const ops = await createAdmin("Tuition Operations Admin");
     const res = await request(app)
-      .get("/api/tuition/admin/verifications")
+      .get("/api/admin/tuition/teachers")
       .set(bearer(generateAdminToken(ops)));
     assert.ok(![401, 403].includes(res.status), `got ${res.status}`);
   });
