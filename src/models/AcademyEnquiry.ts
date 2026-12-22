@@ -145,10 +145,8 @@ const academyEnquirySchema = new Schema<IAcademyEnquiry>(
   }
 );
 
+// studentToken, teacherToken and demoRoomId are indexed (sparse) on their field definitions above.
 academyEnquirySchema.index({ status: 1, session: 1, createdAt: -1 });
-academyEnquirySchema.index({ studentToken: 1 });
-academyEnquirySchema.index({ teacherToken: 1 });
-academyEnquirySchema.index({ demoRoomId: 1 });
 academyEnquirySchema.index({ assignedTutorCode: 1, demoScheduledAt: -1 });
 
 export default mongoose.models.AcademyEnquiry || mongoose.model<IAcademyEnquiry>("AcademyEnquiry", academyEnquirySchema);
