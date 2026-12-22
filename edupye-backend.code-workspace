@@ -1,0 +1,14 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../edupye-frontend"
+		},
+		{
+			"path": "../edupye-admin-module"
+		}
+	],
+	"settings": {}
+}

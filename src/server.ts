@@ -319,8 +319,12 @@ const startServer = async (): Promise<void> => {
 export { app, httpServer, startServer };
 export default app;
 
-const isDirectRun =
-  Boolean(process.argv.some((arg) => /server\.(ts|js)$/i.test(arg) || arg.includes("server")));
+// Start only when this file is the entry script, not when it is imported (e.g. by tests).
+// PM2 fork mode runs the app through its own wrapper, so process.argv[1] is PM2's
+// ProcessContainerFork.js; PM2 exposes the real script path as pm_exec_path. When PM2
+// runs node as a plain binary (interpreter: "none"), pm_exec_path is node and argv[1] is the script.
+const isServerEntry = (p?: string): boolean => Boolean(p && /(^|[\\/])server\.(ts|js)$/i.test(p));
+const isDirectRun = isServerEntry(process.argv[1]) || isServerEntry(process.env.pm_exec_path);
 
 if (isDirectRun && process.env.NODE_ENV !== "test") {
   startServer().catch((err) => {
