@@ -14,3 +14,6 @@ docs/design/
 *.tsbuildinfo
 # Compiled copies of TypeScript scripts
 scripts/*.js
+
+# Local editor workspace files
+*.code-workspace
